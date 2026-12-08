@@ -55,13 +55,13 @@ ok('approve payment: verified in Payments',E.get('approvePayment',{ref:'R3',utr:
 ok('rider panel poll (payStatus) now says verified',E.get('payStatus',{ref:'R3'},'').status==='verified',E.get('payStatus',{ref:'R3'},''));
 E.post({ref:'R4',name:'Test R4',utr:'222222222222',status:'checking',step:5,amount:1200});
 ok('reject payment: rider panel poll says rejected',E.get('rejectPayment',{ref:'R4',utr:'222222222222',by:'Prathima'}).ok&&E.get('payStatus',{ref:'R4'},'').status==='rejected');
-r=E.get('takeOutRider',{cabId:CAB,cusId:'R4',by:'Prathima'}); ok('take out of a rejected (nomatch) rider succeeds without refunds',r.ok&&!r.refundCreated&&E.rows('Refunds').length===0,{r});
+r=E.get('takeOutRider',{cabId:CAB,cusId:'R4',by:'Prathima'}); ok('take out of a rejected (nomatch) rider succeeds without refunds',r.ok&&!r.refundRaised&&!E.rows('Refunds').some(x=>x.Ref==='R4'),{r});
 ok('take out is persisted: R4 no longer holds a seat in the cab',!JSON.parse(E.rows('Cabs')[0].RidersJSON).some(x=>x.cus==='R4'));
-ok('admin view returns the same cab and payments (cross-tab sync)',(()=>{const a=E.get('adminPools',{});return a.cabs.length===1&&a.payments.length===2&&a.pools.length===1&&Array.isArray(a.rideEvents)&&a.refunds===undefined;})());
+ok('admin view returns the same cab and payments (cross-tab sync)',(()=>{const a=E.get('adminPools',{});return a.cabs.length===1&&a.payments.length===2&&a.pools.length===1&&Array.isArray(a.rideEvents)&&Array.isArray(a.refunds);})());
 ok('a rider who has paid (verified) cannot be moved to the waitlist',(()=>{const x=E.get('setWaitlist',{ref:'R3',status:'waitlist'});return !x.ok&&/verified/.test(x.error);})());
 ok('exposed legacy secret is rejected when ADMIN_KEY is configured',(()=>{const x=E.get('adminPools',{},'CP2026byTK');return !x.ok&&/Wrong or missing secret|ADMIN_KEY|Unauthorised/i.test(x.error||'');})());
-r=E.get('dismissCab',{cabId:CAB,by:'Prathima'}); ok('dismiss cab succeeds without creating refunds and returns riders to filling',r.ok&&!r.refundCreated&&E.rows('Refunds').length===0&&E.rows('Leads').find(x=>x.Ref==='R3').Status==='filling',E.rows('Leads'));
-{const x=E.get('dismissCab',{cabId:CAB,by:'Prathima'}); ok('dismiss is idempotent: repeating leaves cab dismissed with no refunds',x.ok!==undefined&&E.rows('Refunds').length===0,{x});}
+r=E.get('dismissCab',{cabId:CAB,by:'Prathima'}); ok('dismiss cab refunds every rider who had paid and returns them to filling',r.ok&&r.refundsRaised===E.rows('Refunds').filter(x=>x.Status==='Pending').length&&r.refundsRaised>0&&E.rows('Leads').find(x=>x.Ref==='R3').Status==='filling',{r,refunds:E.rows('Refunds')});
+{const before=E.rows('Refunds').length; const x=E.get('dismissCab',{cabId:CAB,by:'Prathima'}); ok('dismiss is idempotent: repeating adds no further refunds',x.ok!==undefined&&x.refundsRaised===0&&E.rows('Refunds').length===before,{x,before});}
 ok('dismissed cab returns its riders to filling so they can be pooled again',E.rows('Leads').find(l=>l.Ref==='R5').Status==='filling');
 ok('dismissal re-opens the pool with the same riders, so they are not offered to other pools',E.rows('Pools')[0].Status==='open'&&E.get('poolPlan',{}).excluded.some(e=>e.ref==='R5'&&e.reason==='already_allocated'));
 r=E.get('handoverPool',{poolId:PID});ok('the re-opened pool can be handed over again as a new cab with fresh timers',r.ok&&r.cabId!==CAB&&E.rows('Cabs').length===2&&JSON.parse(E.rows('Cabs')[1].RidersJSON).every(x=>x.st==='none'&&x.timerStart),r);

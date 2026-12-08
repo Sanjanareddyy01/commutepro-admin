@@ -6,84 +6,356 @@
  *  Fills a TEST spreadsheet with clearly-labelled records so the whole workflow
  *  can be exercised end to end before any genuine customer data exists.
  *
- *  TWO INDEPENDENT SAFETY INTERLOCKS. Both must pass or nothing is written:
+ *  ------------------------------------------------------------------------
+ *  TWO SAFETY INTERLOCKS. Both must pass or nothing is written.
+ *  ------------------------------------------------------------------------
  *
- *    1. The Script Property CP_ENV must be exactly "test".
- *       Production has no CP_ENV, so even if this file is pasted there by
- *       mistake, every function in it refuses immediately.
+ *  INTERLOCK 1 — CP_ENV
+ *      The Script Property CP_ENV must be exactly "test".
+ *      Production has no CP_ENV, so even if this file is pasted there by
+ *      mistake, every function in it refuses immediately.
  *
- *    2. The spreadsheet must contain no non-TEST rider. If a single Leads row
- *       has a Ref that does not begin with "TEST-", these functions refuse.
- *       This catches the case where CP_ENV was set to "test" on the wrong
- *       project.
+ *  INTERLOCK 2 — this spreadsheet must be a known test sheet
+ *      Satisfied in EITHER of two ways:
+ *
+ *        (a) Automatically, when every rider Ref in Leads already begins with
+ *            "TEST-" (or Leads is empty). A sheet that contains nothing but
+ *            TEST records needs no further confirmation.
+ *
+ *        (b) By explicit acknowledgement of THIS ONE SPREADSHEET, when Leads
+ *            holds older dummy records whose Refs do not begin with "TEST-"
+ *            (for example EXAMPLE1, SANJ123, CP008490, ABHI1223). You set the
+ *            Script Property CP_TEST_SHEET_ID to this spreadsheet's own id.
+ *            The id is printed by testEnvCheck() and testPreflight().
+ *
+ *      Path (b) cannot be satisfied by accident: somebody would have to paste
+ *      production's own spreadsheet id into a property named CP_TEST_SHEET_ID
+ *      in production's own script, on top of setting CP_ENV to "test". Two
+ *      deliberate acts, neither of which exists in production.
+ *
+ *  ------------------------------------------------------------------------
+ *  EXISTING RECORDS ARE NEVER TOUCHED
+ *  ------------------------------------------------------------------------
+ *
+ *  seedTest() only ever APPENDS. It does not edit or delete any existing row.
+ *
+ *  clearTest() removes only rows this file can prove it created:
+ *      - Leads, Payments, RideEvents : Ref begins with "TEST-"
+ *      - Routes, RouteStops          : RouteID begins with "TEST-"
+ *      - Pools                       : every rider in the pool begins with "TEST-"
+ *      - Cabs                        : every rider on the cab begins with "TEST-"
+ *      - ScheduledCabs               : belongs to one of those cabs or pools
+ *      - Drivers                     : DriverName begins with "[TEST]"
+ *      - Vehicles                    : VehiclePlate begins with "TEST-"
+ *      - Zones, Pricing              : never touched, they are configuration
+ *
+ *  A row that references even ONE non-TEST rider is left alone. So your older
+ *  dummy records, and anything derived from them, survive untouched.
+ *
+ *  Run testPreflight() first. It is read only and shows you exactly which rows
+ *  would be removed, before anything is removed.
  *
  *  Nothing here is called by doGet, doPost or any trigger. These functions run
  *  only when you pick them by name in the Apps Script editor and press Run.
  *
- *  Every record below is fictional. Phone numbers start with 5, so they are ten
- *  digits long but are NOT valid Indian mobile numbers (those start 6-9): a
- *  mis-clicked WhatsApp link cannot reach a real person. Leading zeros are avoided
- *  on purpose, because Google Sheets strips them and the stored number would then
- *  no longer match what the rider panel sends. Replace one with your own number
- *  only on the rider you actually want to message.
+ *  Every seeded record is fictional. Phone numbers are ten digits starting with
+ *  5, so they are NOT valid Indian mobile numbers (those start 6-9) and a
+ *  mis-clicked WhatsApp link cannot reach a real person. Leading zeros are
+ *  avoided on purpose, because Google Sheets strips them and the stored number
+ *  would then no longer match what the rider panel sends. Replace one with your
+ *  own number only on the rider you actually want to message.
  */
 
 var TEST_PREFIX = 'TEST-';
+var TEST_LABEL = '[TEST]';
 
-/* ---------------------------------------------------------------- interlocks */
+/* Tabs clearTest() may remove rows from, in deletion order. */
+var TEST_OWNED_TABS = ['ScheduledCabs', 'Cabs', 'Pools', 'RideEvents',
+                       'Payments', 'Leads', 'RouteStops', 'Routes',
+                       'Drivers', 'Vehicles'];
 
-function assertTestEnv_() {
-  var env = String(PropertiesService.getScriptProperties().getProperty('CP_ENV') || '').trim().toLowerCase();
-  if (env !== 'test') {
-    throw new Error(
-      'REFUSED: this is not a test project. seedTest() and clearTest() only run when the ' +
-      'Script Property CP_ENV is exactly "test". Set it under Project Settings in your TEST ' +
-      'spreadsheet only. Nothing was changed.');
-  }
+/* ========================================================================= *
+ *  INTERLOCKS
+ * ========================================================================= */
 
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sh = ss.getSheetByName('Leads');
-  if (sh && sh.getLastRow() > 1) {
-    var head = headers_(sh);
-    var refCol = findColIdx_(head, 'Ref');
-    if (refCol >= 0) {
-      var refs = sh.getRange(2, refCol + 1, sh.getLastRow() - 1, 1).getValues();
-      for (var i = 0; i < refs.length; i++) {
-        var r = String(refs[i][0] || '').trim();
-        if (r && r.indexOf(TEST_PREFIX) !== 0) {
-          throw new Error(
-            'REFUSED: this spreadsheet contains a rider that is not test data (Ref "' + r + '"). ' +
-            'That means it is probably your real sheet. Nothing was changed.');
-        }
-      }
-    }
-  }
-  return true;
+function isTestRef_(v) {
+  return String(v === undefined || v === null ? '' : v).trim().indexOf(TEST_PREFIX) === 0;
 }
 
-/** Reports what the interlocks see, without writing anything. Safe to run anywhere. */
-function testEnvCheck() {
-  var env = String(PropertiesService.getScriptProperties().getProperty('CP_ENV') || '').trim();
+/** Every Ref in Leads that does not look like a seeded TEST record. */
+function nonTestLeadRefs_() {
+  var out = [];
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Leads');
+  if (!sh || sh.getLastRow() < 2) return out;
+  var head = headers_(sh);
+  var c = findColIdx_(head, 'Ref');
+  if (c < 0) return out;
+  var refs = sh.getRange(2, c + 1, sh.getLastRow() - 1, 1).getValues();
+  for (var i = 0; i < refs.length; i++) {
+    var r = String(refs[i][0] || '').trim();
+    if (r && !isTestRef_(r)) out.push(r);
+  }
+  return out;
+}
+
+/**
+ * Throws unless BOTH interlocks pass. Returns a short note saying which path
+ * satisfied interlock 2, so the caller can report it.
+ */
+function assertTestEnv_() {
+  var props = PropertiesService.getScriptProperties();
   var ss = SpreadsheetApp.getActiveSpreadsheet();
+
+  /* ---- INTERLOCK 1: CP_ENV ------------------------------------------- */
+  var env = String(props.getProperty('CP_ENV') || '').trim().toLowerCase();
+  if (env !== 'test') {
+    throw new Error(
+      'REFUSED: this is not a test project. seedTest(), clearTest() and the cleanup ' +
+      'helpers only run when the Script Property CP_ENV is exactly "test". Set it under ' +
+      'Project Settings in your TEST spreadsheet only. Nothing was changed.');
+  }
+
+  /* ---- INTERLOCK 2: this spreadsheet must be a known test sheet ------- */
+  var strays = nonTestLeadRefs_();
+  if (!strays.length) {
+    return 'Leads contains only TEST- records, so no further confirmation was needed.';
+  }
+
+  var declared = String(props.getProperty('CP_TEST_SHEET_ID') || '').trim();
+  var actual = ss.getId();
+
+  if (!declared) {
+    throw new Error(
+      'REFUSED: this spreadsheet holds ' + strays.length + ' rider record(s) whose Ref does not ' +
+      'begin with "' + TEST_PREFIX + '" (for example: ' + strays.slice(0, 5).join(', ') +
+      (strays.length > 5 ? ', ...' : '') + ').\n\n' +
+      'That is how this file tells a test sheet from a real one, so it will not act on its own. ' +
+      'If this really is your dedicated test spreadsheet and those records are dummy data, ' +
+      'confirm THIS sheet explicitly:\n\n' +
+      '  Project Settings -> Script Properties -> add\n' +
+      '    CP_TEST_SHEET_ID = ' + actual + '\n\n' +
+      'Then run testPreflight() to see what would happen, and seedTest() to seed. ' +
+      'Nothing was changed.');
+  }
+
+  if (declared !== actual) {
+    throw new Error(
+      'REFUSED: CP_TEST_SHEET_ID does not match this spreadsheet.\n' +
+      '  CP_TEST_SHEET_ID = ' + declared + '\n' +
+      '  this spreadsheet  = ' + actual + '\n\n' +
+      'You are almost certainly in the wrong script project. Nothing was changed.');
+  }
+
+  return 'This spreadsheet is explicitly confirmed by CP_TEST_SHEET_ID; ' + strays.length +
+         ' pre-existing non-TEST record(s) will be left untouched.';
+}
+
+/** Reports what the interlocks see. Writes nothing. Safe to run anywhere. */
+function testEnvCheck() {
+  var props = PropertiesService.getScriptProperties();
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var strays = [];
+  try { strays = nonTestLeadRefs_(); } catch (e) {}
+
   var out = {
     spreadsheetName: ss.getName(),
     spreadsheetId: ss.getId(),
-    CP_ENV: env || '(not set)',
+    CP_ENV: String(props.getProperty('CP_ENV') || '') || '(not set)',
+    CP_TEST_SHEET_ID: String(props.getProperty('CP_TEST_SHEET_ID') || '') || '(not set)',
+    nonTestLeadRefCount: strays.length,
+    nonTestLeadRefs: strays.slice(0, 20),
     seedingAllowed: false,
+    interlock2: '',
     reason: ''
   };
+
   try {
-    assertTestEnv_();
+    out.interlock2 = assertTestEnv_();
     out.seedingAllowed = true;
     out.reason = 'Both interlocks pass. seedTest() will run here.';
   } catch (e) {
     out.reason = e.message;
   }
+
   Logger.log(JSON.stringify(out, null, 2));
   return out;
 }
 
-/* ------------------------------------------------------------------ helpers */
+/* ========================================================================= *
+ *  OWNERSHIP — which rows did this file create?
+ * ========================================================================= */
+
+function refsOfPoolRow_(row) {
+  var out = [];
+  try {
+    var j = JSON.parse(String(row['Riders'] || '{}'));
+    var mem = (j && j.members) || [];
+    for (var i = 0; i < mem.length; i++) {
+      if (mem[i] && mem[i].ref) out.push(String(mem[i].ref).trim());
+    }
+  } catch (e) {}
+  return out;
+}
+
+function refsOfCabRow_(row) {
+  var out = [];
+  try {
+    var arr = JSON.parse(String(row['RidersJSON'] || '[]')) || [];
+    for (var i = 0; i < arr.length; i++) {
+      if (arr[i] && arr[i].cus) out.push(String(arr[i].cus).trim());
+    }
+  } catch (e) {}
+  return out;
+}
+
+/** True only when there is at least one rider and every one of them is a TEST rider. */
+function allRefsAreTest_(refs) {
+  if (!refs.length) return false;
+  for (var i = 0; i < refs.length; i++) if (!isTestRef_(refs[i])) return false;
+  return true;
+}
+
+/** Pool IDs and Cab IDs that belong entirely to TEST riders. */
+function testOwnedIds_() {
+  var pools = {}, cabs = {};
+  try {
+    rows_('Pools').forEach(function (p) {
+      if (allRefsAreTest_(refsOfPoolRow_(p))) pools[String(p['Pool ID'] || '').trim()] = true;
+    });
+  } catch (e) {}
+  try {
+    rows_('Cabs').forEach(function (c) {
+      if (allRefsAreTest_(refsOfCabRow_(c))) {
+        cabs[String(c['CabID'] || '').trim()] = true;
+        var pid = String(c['PoolID'] || '').trim();
+        if (pid && pools[pid]) cabs[String(c['CabID'] || '').trim()] = true;
+      }
+    });
+  } catch (e) {}
+  return { pools: pools, cabs: cabs };
+}
+
+/** The predicate deciding, per tab, whether a row was created by this file. */
+function testOwnsRow_(tabName, row, owned) {
+  switch (tabName) {
+    case 'Leads':
+    case 'Payments':
+    case 'RideEvents':
+      return isTestRef_(row['Ref']);
+    case 'Routes':
+    case 'RouteStops':
+      return isTestRef_(row['RouteID']);
+    case 'Pools':
+      return allRefsAreTest_(refsOfPoolRow_(row));
+    case 'Cabs':
+      return allRefsAreTest_(refsOfCabRow_(row));
+    case 'ScheduledCabs':
+      return !!owned.cabs[String(row['CabID'] || '').trim()] ||
+             !!owned.pools[String(row['PoolID'] || '').trim()];
+    case 'Drivers':
+      return String(row['DriverName'] || '').trim().indexOf(TEST_LABEL) === 0;
+    case 'Vehicles':
+      return String(row['VehiclePlate'] || '').trim().indexOf(TEST_PREFIX) === 0;
+    default:
+      return false;
+  }
+}
+
+/** Rows a tab would lose. Reads only. */
+function testOwnedRowsOf_(tabName, owned) {
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(tabName);
+  if (!sh || sh.getLastRow() < 2) return [];
+  var head = headers_(sh);
+  var vals = sh.getRange(2, 1, sh.getLastRow() - 1, head.length).getValues();
+  var hits = [];
+  for (var i = 0; i < vals.length; i++) {
+    var obj = {};
+    for (var c = 0; c < head.length; c++) obj[head[c]] = vals[i][c];
+    if (testOwnsRow_(tabName, obj, owned)) {
+      hits.push({ row: i + 2, id: String(obj['Ref'] || obj['RouteID'] || obj['Pool ID'] ||
+                                        obj['CabID'] || obj['DriverName'] || obj['VehiclePlate'] || '') });
+    }
+  }
+  return hits;
+}
+
+function testDeleteOwned_(tabName, owned) {
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(tabName);
+  if (!sh || sh.getLastRow() < 2) return 0;
+  var head = headers_(sh);
+  var vals = sh.getRange(2, 1, sh.getLastRow() - 1, head.length).getValues();
+  var killed = 0;
+  for (var i = vals.length - 1; i >= 0; i--) {
+    var obj = {};
+    for (var c = 0; c < head.length; c++) obj[head[c]] = vals[i][c];
+    if (testOwnsRow_(tabName, obj, owned)) { sh.deleteRow(i + 2); killed++; }
+  }
+  return killed;
+}
+
+/* ========================================================================= *
+ *  PREFLIGHT — read only. Run this before seeding.
+ * ========================================================================= */
+
+/**
+ * Surveys every relevant tab and shows exactly what clearTest() would remove
+ * and what it would leave alone. Writes nothing, deletes nothing.
+ */
+function testPreflight() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var props = PropertiesService.getScriptProperties();
+
+  var report = {
+    spreadsheetName: ss.getName(),
+    spreadsheetId: ss.getId(),
+    CP_ENV: String(props.getProperty('CP_ENV') || '') || '(not set)',
+    CP_TEST_SHEET_ID: String(props.getProperty('CP_TEST_SHEET_ID') || '') || '(not set)',
+    interlocks: '',
+    tabs: {},
+    wouldRemove: {},
+    wouldKeep: {},
+    warnings: []
+  };
+
+  try { report.interlocks = assertTestEnv_(); }
+  catch (e) { report.interlocks = 'WOULD REFUSE: ' + e.message; }
+
+  var owned = testOwnedIds_();
+
+  ['Leads', 'Payments', 'Routes', 'RouteStops', 'Pools', 'Cabs',
+   'ScheduledCabs', 'RideEvents', 'Drivers', 'Vehicles', 'Zones', 'Pricing'].forEach(function (t) {
+    var sh = ss.getSheetByName(t);
+    if (!sh) { report.tabs[t] = 'tab missing'; return; }
+    var total = Math.max(0, sh.getLastRow() - 1);
+    report.tabs[t] = total + ' data row(s)';
+    if (t === 'Zones' || t === 'Pricing') {
+      report.wouldKeep[t] = total + ' (configuration, never removed)';
+      return;
+    }
+    var hits = testOwnedRowsOf_(t, owned);
+    report.wouldRemove[t] = hits.length;
+    report.wouldKeep[t] = total - hits.length;
+  });
+
+  var strays = [];
+  try { strays = nonTestLeadRefs_(); } catch (e) {}
+  if (strays.length) {
+    report.warnings.push('These ' + strays.length + ' pre-existing rider record(s) will be LEFT ALONE: ' +
+      strays.slice(0, 20).join(', ') + (strays.length > 20 ? ', ...' : ''));
+  }
+  if (report.wouldRemove['Leads']) {
+    report.warnings.push('CHECK THIS: ' + report.wouldRemove['Leads'] + ' existing Leads row(s) already ' +
+      'begin with "' + TEST_PREFIX + '" and WOULD be removed by clearTest() and by the tidy-up at the ' +
+      'start of seedTest(). If any of those are records you want to keep, rename their Ref first.');
+  }
+
+  Logger.log(JSON.stringify(report, null, 2));
+  return report;
+}
+
+/* ========================================================================= *
+ *  HELPERS
+ * ========================================================================= */
 
 /** Creates a tab with explicit headers if it is missing. Test sheet only. */
 function testEnsureTab_(name, head) {
@@ -102,40 +374,7 @@ function testEnsureTab_(name, head) {
   return sh;
 }
 
-/** Deletes rows whose given column starts with TEST-. */
-function testDeleteByPrefix_(tabName, colName) {
-  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(tabName);
-  if (!sh || sh.getLastRow() < 2) return 0;
-  var head = headers_(sh);
-  var c = findColIdx_(head, colName);
-  if (c < 0) return 0;
-  var vals = sh.getRange(2, c + 1, sh.getLastRow() - 1, 1).getValues();
-  var killed = 0;
-  for (var i = vals.length - 1; i >= 0; i--) {
-    if (String(vals[i][0] || '').trim().indexOf(TEST_PREFIX) === 0) {
-      sh.deleteRow(i + 2);
-      killed++;
-    }
-  }
-  return killed;
-}
-
-/** Deletes rows that mention any TEST- reference anywhere in the row. */
-function testDeleteByMention_(tabName) {
-  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(tabName);
-  if (!sh || sh.getLastRow() < 2) return 0;
-  var rng = sh.getRange(2, 1, sh.getLastRow() - 1, sh.getLastColumn()).getValues();
-  var killed = 0;
-  for (var i = rng.length - 1; i >= 0; i--) {
-    var joined = rng[i].join(' \u0001 ');
-    if (joined.indexOf(TEST_PREFIX) >= 0 || joined.indexOf('[TEST]') >= 0) {
-      sh.deleteRow(i + 2);
-      killed++;
-    }
-  }
-  return killed;
-}
-
+/** Appends one row. Never edits an existing row. */
 function testAppend_(tabName, obj) {
   var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(tabName);
   if (!sh) throw new Error('Tab "' + tabName + '" does not exist. Run setup() in this test project first.');
@@ -146,7 +385,9 @@ function testAppend_(tabName, obj) {
   }));
 }
 
-/* --------------------------------------------------------------- the dataset */
+/* ========================================================================= *
+ *  THE DATASET
+ * ========================================================================= */
 
 var TEST_DROP_ZONE = 'Hitech City';
 var TEST_DROP_PIN = '17.4435, 78.3772';
@@ -154,42 +395,51 @@ var TEST_PICKUP_A = 'Uppal X Roads';
 var TEST_PICKUP_B = 'AS Rao Nagar';
 
 /**
- * Wipes previous TEST records, then seeds the inputs for a full workflow run.
+ * Removes previous TEST records, then APPENDS the inputs for a full workflow run.
+ * Existing non-TEST records are never read for anything but the interlock, and
+ * never edited or deleted.
  *
  * Deliberately does NOT create pools, cabs, scheduled cabs or ride events.
  * Those must be produced by the real workflow, or the test proves nothing.
  */
 function seedTest() {
-  assertTestEnv_();
-  var report = { cleared: clearTest_(), seeded: {} };
+  var note = assertTestEnv_();
+  var report = { interlock2: note, cleared: clearTest_(), seeded: {}, leftAlone: {} };
 
-  /* --- Zones: two pickup zones and one drop zone ------------------------- */
+  /* --- Zones: appended only if absent ----------------------------------- */
   var zones = [
     { 'Zone': TEST_PICKUP_A, 'Type': 'Pickup', 'Active': 'Yes' },
     { 'Zone': TEST_PICKUP_B, 'Type': 'Pickup', 'Active': 'Yes' },
     { 'Zone': TEST_DROP_ZONE, 'Type': 'Drop', 'Active': 'Yes' }
   ];
-  var zsh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Zones');
-  var existingZones = zsh ? rows_('Zones').map(function (z) { return String(z['Zone']); }) : [];
-  zones.forEach(function (z) { if (existingZones.indexOf(z.Zone) < 0) testAppend_('Zones', z); });
-  report.seeded.Zones = zones.length;
+  var existingZones = rows_('Zones').map(function (z) { return String(z['Zone']); });
+  var addedZones = 0;
+  zones.forEach(function (z) {
+    if (existingZones.indexOf(z.Zone) < 0) { testAppend_('Zones', z); addedZones++; }
+  });
+  report.seeded.Zones = addedZones;
 
-  /* --- Pricing for both zone pairs -------------------------------------- */
+  /* --- Pricing: appended only if that zone pair is absent --------------- */
   var prices = [
     { 'Home zone': TEST_PICKUP_A, 'Office zone': TEST_DROP_ZONE, '3 seater': 1500, '4 seater': 1200, '6 seater': 1000 },
     { 'Home zone': TEST_PICKUP_B, 'Office zone': TEST_DROP_ZONE, '3 seater': 1600, '4 seater': 1300, '6 seater': 1100 }
   ];
-  var existingPrices = rows_('Pricing').map(function (p) { return String(p['Home zone']) + '|' + String(p['Office zone']); });
-  prices.forEach(function (p) {
-    if (existingPrices.indexOf(p['Home zone'] + '|' + p['Office zone']) < 0) testAppend_('Pricing', p);
+  var existingPrices = rows_('Pricing').map(function (p) {
+    return String(p['Home zone']) + '|' + String(p['Office zone']);
   });
-  report.seeded.Pricing = prices.length;
+  var addedPrices = 0;
+  prices.forEach(function (p) {
+    if (existingPrices.indexOf(p['Home zone'] + '|' + p['Office zone']) < 0) {
+      testAppend_('Pricing', p); addedPrices++;
+    }
+  });
+  report.seeded.Pricing = addedPrices;
 
   /* --- Routes: one already approved, one left proposed ------------------ *
    * Route A is approved so pooling works straight away.
    * Route B is left "proposed" on purpose, so you can watch rider TEST-0006
    * sit excluded, approve the route, and watch them become poolable.
-   * Distance and duration are plausible fixtures, not Google Routes output.  */
+   * Distance and duration are plausible fixtures, not Google Routes output. */
   testAppend_('Routes', {
     'RouteID': 'TEST-RT-A', 'Direction': 'login', 'PickupZones': TEST_PICKUP_A,
     'StartLat': 17.4012, 'StartLng': 78.5590,
@@ -272,35 +522,40 @@ function seedTest() {
   report.seeded.Drivers = 2;
   report.seeded.Vehicles = 3;
 
+  var strays = nonTestLeadRefs_();
+  report.leftAlone.preExistingRiders = strays.length;
+  report.leftAlone.refs = strays.slice(0, 20);
+
   Logger.log(JSON.stringify(report, null, 2));
   return report;
 }
 
-/* ------------------------------------------------------------------ cleanup */
+/* ========================================================================= *
+ *  CLEANUP
+ * ========================================================================= */
 
 function clearTest_() {
+  var owned = testOwnedIds_();
   var out = {};
-  out.Leads = testDeleteByPrefix_('Leads', 'Ref');
-  out.Payments = testDeleteByPrefix_('Payments', 'Ref');
-  out.Routes = testDeleteByPrefix_('Routes', 'RouteID');
-  out.RouteStops = testDeleteByPrefix_('RouteStops', 'RouteID');
-  out.Drivers = testDeleteByMention_('Drivers');
-  out.Vehicles = testDeleteByMention_('Vehicles');
-  /* Pools, Cabs, ScheduledCabs and RideEvents carry backend-generated ids, so
-     they are matched by any TEST- reference appearing anywhere in the row. */
-  out.Pools = testDeleteByMention_('Pools');
-  out.Cabs = testDeleteByMention_('Cabs');
-  out.ScheduledCabs = testDeleteByMention_('ScheduledCabs');
-  out.RideEvents = testDeleteByMention_('RideEvents');
+  TEST_OWNED_TABS.forEach(function (t) {
+    out[t] = testDeleteOwned_(t, owned);
+  });
   /* Zones and Pricing are configuration, not records. They are left in place
      and re-seeding them is idempotent. */
+  out.Zones = 0;
+  out.Pricing = 0;
   return out;
 }
 
-/** Removes every TEST record, leaving Zones and Pricing alone. */
+/**
+ * Removes every row this file created. Leaves Zones, Pricing and every
+ * pre-existing non-TEST record untouched.
+ * Run testPreflight() first to see exactly what this will remove.
+ */
 function clearTest() {
-  assertTestEnv_();
-  var out = clearTest_();
+  var note = assertTestEnv_();
+  var out = { interlock2: note, removed: clearTest_() };
+  out.leftAlone = { preExistingRiders: nonTestLeadRefs_().length };
   Logger.log(JSON.stringify(out, null, 2));
   return out;
 }

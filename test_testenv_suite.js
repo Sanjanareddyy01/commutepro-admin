@@ -145,7 +145,8 @@ console.log('\n--- 2. seedTest() INTERLOCKS ---');
   try { env.sb.seedTest(); } catch (e) { threw = e; }
   ok('seedTest refuses when a non-TEST rider is present, even with CP_ENV=test', !!threw, 'it did not throw');
   ok('the refusal names the offending Ref', threw && /CP008490/.test(threw.message), threw && threw.message);
-  ok('the refusal says it is probably the real sheet', threw && /real sheet/i.test(threw.message), threw && threw.message);
+  ok('the refusal names the property that would confirm this sheet',
+     threw && /CP_TEST_SHEET_ID/.test(threw.message), threw && threw.message);
   eq('the real rider row is untouched', env.sb.rows_('Leads').length, 1);
   ok('the real rider is unchanged',
      env.sb.rows_('Leads')[0].Name === 'A Real Customer', JSON.stringify(env.sb.rows_('Leads')[0]));
@@ -254,20 +255,40 @@ console.log('\n--- 3. THE SEEDED DATASET, END TO END ---');
   const pool = env.sb.rows_('Pools')[0];
   ok('the pool is written with status open', pool && String(pool.Status) === 'open', JSON.stringify(pool));
 
-  // partial pool must not hand over
+  /* A pool whose riders cover only some weekdays may now be handed over. The old
+     rule demanded every seat x weekday cell be filled, which permanently blocked a
+     pool of, say, Mon-Wed riders. The remaining hard rule is no double-booking. */
   const partial = env.sb.createPool_({ leg: 'login', routeId: 'TEST-RT-A', time: '10:00 AM', seater: 4, refs: 'TEST-0005' });
   ok('a partial pool can still be created', partial.ok === true, JSON.stringify(partial));
   const hoPartial = env.sb.handoverPool_({ poolId: partial.poolId });
-  ok('a partial pool is refused at handover', hoPartial.ok === false && /not full/i.test(hoPartial.error), JSON.stringify(hoPartial));
-  eq('no cab exists for the partial pool', env.sb.rows_('Cabs').length, 0);
+  ok('a partial pool now hands over instead of being blocked for ever',
+     hoPartial.ok === true, JSON.stringify(hoPartial));
+  const partialCabId = String(hoPartial.cabId);
+  ok('the partial pool gets its own cab',
+     env.sb.rows_('Cabs').some(c => String(c.CabID) === partialCabId),
+     JSON.stringify(env.sb.rows_('Cabs').map(c => c.CabID)));
+
+  // A pool with two riders on the SAME seat on the SAME weekday is still refused.
+  const clashPool = env.sb.createPool_({ leg: 'login', routeId: 'TEST-RT-A', time: '9:00 AM', seater: 4, refs: '' });
+  const poolsSh = env.ss.getSheetByName('Pools');
+  poolsSh.appendRow(env.sb.headers_(poolsSh).map(h =>
+    h === 'Pool ID' ? 'PL-CLASH' :
+    h === 'Seater' ? 4 :
+    h === 'Status' ? 'open' :
+    h === 'Riders' ? JSON.stringify({ poolId: 'PL-CLASH', routeId: 'TEST-RT-A', leg: 'login', time: '9:00 AM', seater: 4,
+      members: [{ ref: 'TEST-0001', seat: 1, days: ['Mon'] }, { ref: 'TEST-0002', seat: 1, days: ['Mon'] }] }) : ''));
+  const hoClash = env.sb.handoverPool_({ poolId: 'PL-CLASH' });
+  ok('a seat double-booked on the same weekday is still refused',
+     hoClash.ok === false && /same seat on the same day/i.test(hoClash.error), JSON.stringify(hoClash));
 
   const ho = env.sb.handoverPool_({ poolId: created.poolId });
   ok('the full pool hands over', ho.ok === true, JSON.stringify(ho));
-  const cab = env.sb.rows_('Cabs')[0];
+  const fullCabId = String(ho.cabId);
+  const cab = env.sb.rows_('Cabs').filter(c => String(c.CabID) === fullCabId)[0];
   ok('a cab is created with status handed and no driver or vehicle',
      cab && String(cab.Status) === 'handed', JSON.stringify(cab && cab.Status));
   ok('the handed cab has no ScheduledCabs row yet', env.sb.rows_('ScheduledCabs').length === 0);
-  const cabId = String(cab.CabID);
+  const cabId = fullCabId;
 
   /* ---- the four invalid allotment cases ---- */
   let a = env.sb.saveAllotment_({ cabId: cabId, driverName: '[TEST] Driver One', vehiclePlate: 'TEST-AA-01' });
@@ -290,7 +311,8 @@ console.log('\n--- 3. THE SEEDED DATASET, END TO END ---');
   ok('INVALID CASE inactive vehicle: allotment is refused', a.ok === false && /not active/i.test(a.error), JSON.stringify(a));
   eq('after all four refusals ScheduledCabs is still empty', env.sb.rows_('ScheduledCabs').length, 0);
   ok('and the cab is still only handed, not allotted',
-     String(env.sb.rows_('Cabs')[0].Status) === 'handed', env.sb.rows_('Cabs')[0].Status);
+     String(env.sb.rows_('Cabs').filter(c => String(c.CabID) === cabId)[0].Status) === 'handed',
+     env.sb.rows_('Cabs').filter(c => String(c.CabID) === cabId)[0].Status);
 
   /* ---- the valid allotment ---- */
   a = env.sb.saveAllotment_({
@@ -302,7 +324,8 @@ console.log('\n--- 3. THE SEEDED DATASET, END TO END ---');
   const sc = env.sb.rows_('ScheduledCabs')[0];
   ok('a ScheduledCabs row is created', !!sc, JSON.stringify(env.sb.rows_('ScheduledCabs')));
   eq('CabType comes from the Vehicles tab', sc && sc.CabType, '[TEST] 6-seater MPV');
-  eq('the cab becomes allotted', String(env.sb.rows_('Cabs')[0].Status), 'allotted');
+  eq('the cab becomes allotted',
+     String(env.sb.rows_('Cabs').filter(c => String(c.CabID) === cabId)[0].Status), 'allotted');
 
   // double booking across cabs
   // TEST-0006 belongs to route B, so the pool must be created on route B.
@@ -386,11 +409,12 @@ console.log('\n--- 4. POOL AND CAB ID UNIQUENESS ---');
   ok('the Pools tab holds no duplicate Pool ID',
      new Set(ids).size === ids.length, JSON.stringify(ids));
 
-  // Handing over the partial pool must refuse, and must not touch the full pool.
+  /* Handing over the partial pool must act on the PARTIAL pool, not on the full one.
+     With colliding ids it used to hand over the full pool by mistake. */
   const hoPartial = env.sb.handoverPool_({ poolId: b.poolId });
-  ok('handing over the partial pool is refused and does not hit the full pool',
-     hoPartial.ok === false && /not full/i.test(hoPartial.error), JSON.stringify(hoPartial));
-  ok('the full pool is still open after that refusal',
+  ok('handing over the partial pool hands over exactly that pool',
+     hoPartial.ok === true && hoPartial.riders === 1, JSON.stringify(hoPartial));
+  ok('the full pool is untouched by the partial handover',
      env.sb.rows_('Pools').filter(p => String(p['Pool ID']) === a.poolId)[0].Status === 'open',
      JSON.stringify(env.sb.rows_('Pools').map(p => [p['Pool ID'], p.Status])));
 

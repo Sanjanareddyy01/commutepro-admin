@@ -3937,7 +3937,11 @@ function railHtml(){
          ic(n.i,'ic')+'<span class="tx">'+esc(n.t)+'</span><span class="lock">OWNER</span></button>';
       return;
     }
-    var bn = n.k==='today' ? worklist().length : badgeFor(n.k);
+    /* badgeFor() is declared in a later <script> block, so on the very first
+       paint it does not exist yet and calling it threw, aborting the nav render.
+       A later render (any pull or click) fills the real count in. */
+    var bn = n.k==='today' ? worklist().length
+           : (typeof badgeFor === 'function' ? badgeFor(n.k) : 0);
     /* once the sheet is connected, a badge counting example rows is a
        small lie, so the live screens count the real ones instead */
     if(typeof liveOn==='function' && liveOn()){
@@ -4758,7 +4762,7 @@ function SCRallot(){
 
   if(!ready.length) return shell(
     '<div class="empty"><b>Nothing to allot</b>A cab appears here once every rider on it has paid. '+
-    'Verify payments in New Cabs first.</div>',
+    (liveOn() ? esc(cpUpstreamBlocker().text) : 'Verify payments in New Cabs first.')+'</div>',
     head('key','Allotment','Driver and vehicle, then codes, then the start date — in that order.'));
 
   if(step==='crew') h+=allotCrew(ready);
@@ -7871,7 +7875,16 @@ document.addEventListener('change',function(ev){
   if(ev.target.id==='cfOther'){ S.cfOther=ev.target.value; paint(); }
 });
 
-paint();
+/* Deferred to the end of parsing. paint() renders screens whose helper functions
+   are declared in LATER <script> blocks, so painting here -- mid-load -- threw
+   ReferenceErrors ("badgeFor is not defined", "adminInitials is not defined") and
+   left the first paint half-rendered. Waiting for DOMContentLoaded means every
+   block has run before the first paint. Same render, same output, no throw. */
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', function(){ paint(); });
+} else {
+  paint();
+}
 </script>
 <script>
 /* =====================================================================
@@ -8430,7 +8443,8 @@ SCRpool = function(){
       '<div class="fbox"><input id="pq2" placeholder="Pool ID, customer, area or route…" value="'+
       esc(S.poolQ)+'"></div></div>';
 
-  h = srvPlanCard() + h;
+  /* Declared in a later <script> block; absent on the first paint only. */
+  h = (typeof srvPlanCard === 'function' ? srvPlanCard() : '') + h;
   return shell(h, head('pool','Pooling Centre',
     'Match riders into the best pools using the scoring system. A pool is one leg — login and logout '+
     'are matched separately — and it is full only when every seat is taken on every weekday.',
@@ -9930,7 +9944,16 @@ paint = function(){
     if(el) el.insertAdjacentHTML('beforeend', flowModal());
   }
 };
-paint();
+/* Deferred to the end of parsing. paint() renders screens whose helper functions
+   are declared in LATER <script> blocks, so painting here -- mid-load -- threw
+   ReferenceErrors ("badgeFor is not defined", "adminInitials is not defined") and
+   left the first paint half-rendered. Waiting for DOMContentLoaded means every
+   block has run before the first paint. Same render, same output, no throw. */
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', function(){ paint(); });
+} else {
+  paint();
+}
 </script>
 <script>
 /* =====================================================================
@@ -14279,6 +14302,114 @@ function connStat(label, num, sub){
   return '<div class="pstat"><div class="n mono">'+num+'</div><b>'+esc(label)+'</b><span>'+esc(sub)+'</span></div>';
 }
 
+/* ===== SPEC B TASK 2: deployment diagnostic ====================================
+   The panel states plainly which keys the endpoint returned and which it did not,
+   instead of showing an empty screen with no reason. */
+var ADMIN_EXPECTS_VERSION = '2026-12-08.1';
+var ADMIN_REQUIRED_KEYS = ['leads','pools','cabs','scheduledCabs','zones','pricing',
+  'payments','routes','routeStops','rideEvents','drivers','vehicles','fleetNotes',
+  'refunds','settings'];
+/* Keys that only exist in the Phase 1 code. If these are the missing ones, the
+   /exec URL is serving an older deployment. */
+var ADMIN_PHASE1_KEYS = ['scheduledCabs','routes','refunds'];
+
+function cpKeyReport(){
+  var d = (typeof LIVE!=='undefined' && LIVE && LIVE.data) ? LIVE.data : null;
+  if(!d) return null;
+  var present=[], absent=[];
+  ADMIN_REQUIRED_KEYS.forEach(function(k){
+    if(k in d && d[k] !== null && d[k] !== undefined) present.push(k); else absent.push(k);
+  });
+  var stale = absent.filter(function(k){ return ADMIN_PHASE1_KEYS.indexOf(k)>=0; });
+  var got = String(d.scriptVersion||'');
+  return {
+    present: present, absent: absent, staleKeys: stale,
+    version: got,
+    versionKnown: !!got,
+    versionMatches: (got === ADMIN_EXPECTS_VERSION),
+    needsRedeploy: (stale.length>0) || (!!got && got !== ADMIN_EXPECTS_VERSION) || !got
+  };
+}
+
+/* ===== SPEC B TASK 3: name the real upstream blocker, computed from the data =====
+   Walks the same gates the backend enforces, in the same order, and returns the
+   first one that is actually failing. Nothing here is invented: every count comes
+   from the rows the endpoint returned. */
+function cpUpstreamBlocker(){
+  var d = (typeof LIVE!=='undefined' && LIVE && LIVE.data) ? LIVE.data : null;
+  if(!d) return { code:'offline', text:'This panel is not connected to your sheet yet, so these screens are showing nothing rather than something wrong.' };
+
+  var leads=(d.leads||[]), zones=(d.zones||[]), routes=(d.routes||[]),
+      stops=(d.routeStops||[]), pricing=(d.pricing||[]), pools=(d.pools||[]),
+      cabs=(d.cabs||[]), pays=(d.payments||[]);
+
+  function act(t){ return zones.filter(function(z){
+    return String(z['Active']||'').toLowerCase()==='yes' &&
+           String(z['Type']||'').toLowerCase()===t; }).length; }
+  var pickupZones=act('pickup'), dropZones=act('drop');
+  var approved=routes.filter(function(r){
+    return String(r['Status']||'').trim().toLowerCase()==='approved'; });
+  var approvedWithStops=approved.filter(function(r){
+    var id=String(r['RouteID']||'');
+    return stops.some(function(s){ return String(s['RouteID']||'')===id; }); });
+  var pinned=leads.filter(function(l){
+    return String(l['Home pin']||'').trim() && String(l['Office pin']||'').trim(); });
+
+  if(!leads.length) return { code:'no_leads',
+    text:'No riders have registered yet. The Leads tab is empty.' };
+
+  if(!pickupZones || !dropZones) return { code:'zones',
+    text:'Pooling cannot place anybody: the Zones tab has '+pickupZones+' active pickup zone'+
+      (pickupZones===1?'':'s')+' and '+dropZones+' active drop zone'+(dropZones===1?'':'s')+'. '+
+      'The Type column must read exactly "pickup" or "drop" and Active must read "yes" — '+
+      'any other wording is invisible to the route matcher.' };
+
+  if(!pinned.length) return { code:'pins',
+    text:'None of the '+leads.length+' rider rows has both a Home pin and an Office pin, so the '+
+      'route matcher excludes every one of them (missing_gps_pin).' };
+
+  if(!approved.length) return { code:'no_approved_route',
+    text:'No route is approved. The Routes tab has '+routes.length+' row'+(routes.length===1?'':'s')+
+      ' and none has Status "approved", so no pool can form and nothing reaches these screens.' };
+
+  if(!approvedWithStops.length) return { code:'no_route_stops',
+    text:approved.length+' route'+(approved.length===1?' is':'s are')+' approved, but '+
+      (approved.length===1?'it has':'none has')+' any RouteStops rows. A route with no stops matches '+
+      'no rider, because the matcher requires the rider\'s drop zone to appear in that route\'s '+
+      'stop list. Add RouteStops rows (RouteID, StopOrder, Zone, Lat, Lng) for each approved route.' };
+
+  if(!pricing.length) return { code:'no_pricing',
+    text:'The Pricing tab is empty, so handing a pool over is refused with price_missing. '+
+      'Add one row per Home zone × Office zone pair.' };
+
+  if(!pools.length) return { code:'no_pools',
+    text:'The prerequisites are in place but no pool has been created yet. Create pools from '+
+      'the Pooling screen first.' };
+
+  if(!cabs.length) return { code:'no_cabs',
+    text:'There '+(pools.length===1?'is ':'are ')+pools.length+' pool'+(pools.length===1?'':'s')+
+      ' but no cab. A pool only becomes a cab when you hand it over on the Pooling screen.' };
+
+  /* Cabs exist: the remaining gate is payment verification. */
+  var verifiedRefs={};
+  pays.forEach(function(p){ if(String(p['Verified']||'').trim()) verifiedRefs[String(p['Ref'])]=true; });
+  var waiting=0, cabsReady=0;
+  cabs.forEach(function(c){
+    var riders=[]; try{ riders=JSON.parse(c['RidersJSON']||'[]'); }catch(e){}
+    if(!riders.length) return;
+    var v=riders.filter(function(r){ return verifiedRefs[String(r.cus)]; }).length;
+    if(v===riders.length) cabsReady++; else waiting+=(riders.length-v);
+  });
+  if(!cabsReady) return { code:'unverified_payments',
+    text:cabs.length+' cab'+(cabs.length===1?'':'s')+' handed over, but no cab has every rider '+
+      'verified yet — '+waiting+' rider payment'+(waiting===1?'':'s')+' still unverified. '+
+      'A cab reaches Allotment only when every rider on it is verified.' };
+
+  return { code:'allotment_pending',
+    text:cabsReady+' cab'+(cabsReady===1?' is':'s are')+' fully paid and waiting in Allotment. '+
+      'Set the driver, codes and start date there and the cab appears in Scheduled Cabs.' };
+}
+
 function SCRconn(){
   var h = '';
   h += '<div class="connbox">'+
@@ -14326,6 +14457,34 @@ function SCRconn(){
     h += '<div class="why info">'+ic('info')+'<div><b>Nothing is connected yet.</b> Until you '+
       'connect, every screen in this panel is example data. You cannot break anything real by '+
       'clicking around, which is the point of it.</div></div>';
+  }
+
+  /* SPEC B TASK 2: what the endpoint actually returned, key by key. */
+  var kr = liveOn() ? cpKeyReport() : null;
+  if(kr){
+    h += '<div class="sechd">What this deployment returned</div>'+
+      '<p class="psub" style="margin:-4px 0 10px">Key by key, from the reply just now. '+
+      'A missing key means the screens that read it stay empty.</p>';
+    h += '<div class="why '+(kr.needsRedeploy?'bad':'ok')+'">'+ic(kr.needsRedeploy?'warn':'ok')+'<div>'+
+      '<b>Script version: '+(kr.versionKnown?esc(kr.version):'not reported')+'</b> '+
+      '(this panel expects '+esc(ADMIN_EXPECTS_VERSION)+'). '+
+      esc(String(kr.present.length))+' of '+esc(String(ADMIN_REQUIRED_KEYS.length))+' keys present.'+
+      (kr.absent.length?' Missing: <b>'+esc(kr.absent.join(', '))+'</b>.':' Nothing is missing.')+
+      (kr.needsRedeploy
+        ? '<br><br><b>Redeploy the Apps Script Web App as a NEW VERSION; the old /exec URL is '+
+          'still serving the previous code.</b> In Apps Script: Deploy &gt; Manage deployments &gt; '+
+          'Edit (the pencil) &gt; Version: <b>New version</b> &gt; Deploy. The address does not change.'
+        : '')+
+      '</div></div>';
+  }
+
+  /* SPEC B TASK 3: the first gate that is actually failing, named. */
+  if(liveOn()){
+    var ub = cpUpstreamBlocker();
+    if(ub && ub.code!=='allotment_pending'){
+      h += '<div class="why warn">'+ic('warn')+'<div><b>What is holding the operational screens '+
+        'back right now:</b> '+esc(ub.text)+'</div></div>';
+    }
   }
 
   var hasPhase1Tabs = !!(liveOn() && Array.isArray(LIVE.data.scheduledCabs) && Array.isArray(LIVE.data.routes));

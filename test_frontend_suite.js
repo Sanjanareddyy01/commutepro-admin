@@ -274,7 +274,12 @@ adminWindow.pullSheet(true).then(() => {
   assert.strictEqual(adminWindow.SCHED[0].otpMorning, '1111');
   console.log('[PASS] SCHED correctly synchronized from ScheduledCabs sheet.');
 
-  assert.strictEqual(typeof adminWindow.REFUNDS, 'undefined', 'REFUNDS global must be removed (out of scope)');
+  // Refunds are now in scope: a rider who had already paid is refunded when they
+  // lose their seat. The array is filled from the Refunds tab and from nowhere else.
+  assert.ok(Array.isArray(adminWindow.REFUNDS), 'REFUNDS must be an array fed by the live sync');
+  assert.strictEqual(adminWindow.REFUNDS.length, 0, 'REFUNDS must be empty when the sheet sends none');
+  assert.strictEqual(typeof adminWindow.refundsFor, 'function', 'refundsFor must be defined');
+  assert.strictEqual(typeof adminWindow.dismissProgress, 'function', 'dismissProgress must be defined');
   assert.ok(!String(adminWindow.REGS[0].in || '').includes('1899'), '1899-12-30 Login time must format cleanly');
   assert.ok(!String(adminWindow.REGS[0].out || '').includes('1899'), '1899-12-31 Logout time must format cleanly');
   assert.strictEqual(adminWindow.VEHS.length, 1, 'VEHS must only contain live ScheduledCabs vehicle (no demo fleet)');

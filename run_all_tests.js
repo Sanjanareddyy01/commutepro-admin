@@ -17,7 +17,10 @@ const suites = [
   { name: 'Route-Based Pooling, Detour & Fraud Prevention Suite', file: 'test_phase1_audit_suite.js' },
   { name: 'Frontend Panels Integration & DOM Compilation Suite', file: 'test_frontend_suite.js' },
   { name: 'Integration & Hardening Suite (days, registration, messages, fleet)', file: 'test_integration_suite.js' },
-  { name: 'Test-Environment & Route-Proposal Suite (seed interlocks, id uniqueness)', file: 'test_testenv_suite.js' }
+  { name: 'Test-Environment & Route-Proposal Suite (seed interlocks, id uniqueness)', file: 'test_testenv_suite.js' },
+  { name: 'TestSeed Guard Suite (two-key interlock, ownership-only cleanup)', file: 'test_testseed_guard_suite.js' },
+  { name: 'Admin Panel Live-Data Suite (sheet times, days, single mapping, empty states)', file: 'test_admin_live_suite.js' },
+  { name: 'Acceptance Suite (timers, refunds, reminders, routes, handover)', file: 'test_acceptance_suite.js' }
 ];
 
 console.log('================================================================');

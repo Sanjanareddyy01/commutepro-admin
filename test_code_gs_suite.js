@@ -212,11 +212,16 @@ const sandbox = {
   Session: {
     getScriptTimeZone: () => 'Asia/Kolkata'
   },
-  PropertiesService: {
-    getScriptProperties: () => ({
-      getProperty: (k) => (k === 'ADMIN_KEY' ? 'TEST_ROTATED_ADMIN_KEY' : null)
-    })
-  },
+  PropertiesService: (() => {
+    const store = { ADMIN_KEY: 'TEST_ROTATED_ADMIN_KEY' };
+    return {
+      getScriptProperties: () => ({
+        getProperty: (k) => (k in store ? store[k] : null),
+        setProperty: (k, v) => { store[k] = String(v); },
+        deleteProperty: (k) => { delete store[k]; }
+      })
+    };
+  })(),
   ContentService: {
     MimeType: { JSON: 'application/json' },
     createTextOutput: (s) => ({
@@ -791,7 +796,7 @@ runTest('11m', 'Allotment rejection: Vehicles tab is missing the Seats column', 
 // SECTION 6: NO-REFUNDS POLICY & CAB DISMISSAL IDEMPOTENCY
 // =============================================================================
 
-runTest(12, 'No Refunds Policy: takeOutRider unseats rider and returns to filling with zero refund records created', () => {
+runTest(12, 'Refunds Policy: taking out a PAID rider raises one Pending refund; an unpaid seat raises none', () => {
   sandbox.saveLead_({ ref: 'PAID_RIDER_55', name: 'Paid Rider', phone: '9849011111', week: 1860, status: 'verified', seat: 'Seat 1', utr: 'UTR55' });
   sandbox.savePayment_('PAID_RIDER_55', { name: 'Paid Rider', week: 1860, utr: 'UTR55' });
   sandbox.decidePayment_('PAID_RIDER_55', 'UTR55', true, 'Admin');
@@ -811,11 +816,32 @@ runTest(12, 'No Refunds Policy: takeOutRider unseats rider and returns to fillin
     parameter: { fn: 'takeOutRider', key: 'TEST_ROTATED_ADMIN_KEY', cabId: 'CAB_REFUND_TEST', cusId: 'PAID_RIDER_55', refundRequired: true }
   }).getContent());
 
-  if (!takeRes.ok || takeRes.refundCreated || takeRes.refundId) {
-    return { pass: false, details: `takeOutRider must succeed with zero refund creation: ${JSON.stringify(takeRes)}` };
+  if (!takeRes.ok || !takeRes.refundRaised || !takeRes.refundId) {
+    return { pass: false, details: `taking out a paid rider must raise a refund: ${JSON.stringify(takeRes)}` };
   }
-  if (mockSpreadsheet.getSheetByName('Refunds')) {
-    return { pass: false, details: 'CRITICAL: Refunds sheet must not be created!' };
+  const rf = sandbox.rows_('Refunds').find(r => r.RefundID === takeRes.refundId);
+  if (!rf) return { pass: false, details: 'the refund row was not written to the Refunds tab' };
+  if (String(rf.Status) !== 'Pending') {
+    return { pass: false, details: `a new refund must start Pending, got: ${JSON.stringify(rf.Status)}` };
+  }
+  if (String(rf.Ref) !== 'PAID_RIDER_55' || String(rf.CabID) !== 'CAB_REFUND_TEST') {
+    return { pass: false, details: `the refund is attached to the wrong rider or cab: ${JSON.stringify(rf)}` };
+  }
+  if (Number(rf.Amount) !== 1860) {
+    return { pass: false, details: `the refund must carry the verified amount, got: ${JSON.stringify(rf.Amount)}` };
+  }
+  if (rf.ProcessedAt || rf.ProcessedBy) {
+    return { pass: false, details: 'a new refund must not be pre-processed' };
+  }
+  // PHANTOM_RIDER_99 never had a verified payment, so taking them out owes nothing.
+  const takeRes2 = JSON.parse(sandbox.doGet({
+    parameter: { fn: 'takeOutRider', key: 'TEST_ROTATED_ADMIN_KEY', cabId: 'CAB_REFUND_TEST', cusId: 'PHANTOM_RIDER_99' }
+  }).getContent());
+  if (!takeRes2.ok || takeRes2.refundRaised) {
+    return { pass: false, details: `an unpaid rider must NOT be refunded: ${JSON.stringify(takeRes2)}` };
+  }
+  if (sandbox.rows_('Refunds').length !== 1) {
+    return { pass: false, details: `exactly one refund expected, got ${sandbox.rows_('Refunds').length}` };
   }
 
   const lead = sandbox.rows_('Leads').find(l => l.Ref === 'PAID_RIDER_55');
@@ -828,6 +854,12 @@ runTest(12, 'No Refunds Policy: takeOutRider unseats rider and returns to fillin
 
 runTest(13, 'Cab Dismissal Idempotency: Repeated dismissal returns riders to filling cleanly and creates 0 refunds', () => {
   sandbox.saveLead_({ ref: 'DISMISS_A', name: 'Rider A', phone: '9900111111', week: 1860, status: 'seat chosen', seat: 'Seat 1', utr: 'UTRA' });
+  // A refund is only owed where the money was actually taken, so both riders need a
+  // verified row in Payments. That is the record raiseRefund_ reads.
+  sandbox.savePayment_('DISMISS_A', { name: 'Rider A', week: 1860, utr: 'UTRA' });
+  sandbox.decidePayment_('DISMISS_A', 'UTRA', true, 'Admin');
+  sandbox.savePayment_('DISMISS_B', { name: 'Rider B', week: 1860, utr: 'UTRB' });
+  sandbox.decidePayment_('DISMISS_B', 'UTRB', true, 'Admin');
   sandbox.saveLead_({ ref: 'DISMISS_B', name: 'Rider B', phone: '9900111112', week: 1860, status: 'seat chosen', seat: 'Seat 2', utr: 'UTRB' });
 
   const dismissRiders = [
@@ -847,8 +879,12 @@ runTest(13, 'Cab Dismissal Idempotency: Repeated dismissal returns riders to fil
   if (!dis1.ok || dis1.ridersReset !== 2) {
     return { pass: false, details: `First dismissal failed: ${JSON.stringify(dis1)}` };
   }
-  if (mockSpreadsheet.getSheetByName('Refunds')) {
-    return { pass: false, details: 'Refunds sheet must not exist after dismissal!' };
+  if (dis1.refundsRaised !== 2) {
+    return { pass: false, details: `both paid riders must be refunded on dismissal, got: ${JSON.stringify(dis1)}` };
+  }
+  const rfs = sandbox.rows_('Refunds').filter(r => r.CabID === 'CAB_IDEMPOTENT_DISMISS');
+  if (rfs.length !== 2 || rfs.some(r => String(r.Status) !== 'Pending')) {
+    return { pass: false, details: `two Pending refunds expected: ${JSON.stringify(rfs)}` };
   }
 
   const dis2 = JSON.parse(sandbox.doGet({
@@ -856,6 +892,10 @@ runTest(13, 'Cab Dismissal Idempotency: Repeated dismissal returns riders to fil
   }).getContent());
   if (!dis2.ok || !dis2.alreadyDismissed || dis2.ridersReset !== 0) {
     return { pass: false, details: `Repeated dismissal unexpected result: ${JSON.stringify(dis2)}` };
+  }
+  if (dis2.refundsRaised !== 0 ||
+      sandbox.rows_('Refunds').filter(r => r.CabID === 'CAB_IDEMPOTENT_DISMISS').length !== 2) {
+    return { pass: false, details: `repeating a dismissal must not duplicate refunds: ${JSON.stringify(dis2)}` };
   }
 
   return { pass: true, details: 'Dismissal returned 2 riders to filling on first call, 0 on repeat, and created 0 refunds.' };
@@ -1233,10 +1273,12 @@ runTest(25, 'Timer Trigger & Entrypoint: Handler checkExpiredTimers exists, hour
 // SECTION 10: COMPLETE ADMIN OPERATIONAL TAB RETRIEVAL
 // =============================================================================
 
-runTest(26, 'Admin Operational Tabs: adminPools returns arrays for all 10 persistent operational tabs (no Refunds)', () => {
+runTest(26, 'Admin Operational Tabs: adminPools returns arrays for every persistent operational tab, Refunds included', () => {
   const res = JSON.parse(sandbox.doGet({ parameter: { fn: 'adminPools', key: 'TEST_ROTATED_ADMIN_KEY' } }).getContent());
   if (!res.ok) return { pass: false, details: `adminPools error: ${JSON.stringify(res)}` };
-  if (res.refunds !== undefined) return { pass: false, details: 'Refunds key must not be returned in adminPools!' };
+  if (!Array.isArray(res.refunds)) return { pass: false, details: 'adminPools must return a refunds array!' };
+  if (!res.settings || typeof res.settings !== 'object') return { pass: false, details: 'adminPools must return the settings map!' };
+  if (typeof res.timerLastRun !== 'string') return { pass: false, details: 'adminPools must report the timer job last run!' };
 
   const requiredTabs = ['leads', 'payments', 'pools', 'cabs', 'scheduledCabs', 'zones', 'pricing', 'routes', 'routeStops', 'rideEvents'];
   for (let tab of requiredTabs) {
@@ -1368,7 +1410,7 @@ runTest(30, 'Time Serialization Repair: 1899-12-30 spreadsheet Date objects form
   return { pass: true, details: `1899 Date formatted cleanly as ${rec['Login time']} / ${rec['Logout time']}.` };
 });
 
-runTest(31, 'Option A Take Out: Rejected UTR (nomatch) passenger returned cleanly with zero Refunds sheet', () => {
+runTest(31, 'Option A Take Out: a rejected-UTR (nomatch) rider is taken out with NO refund, even though refunds now exist', () => {
   const nomatchRiders = [
     { cus: 'NOMATCH_TAKEOUT_RIDER', seat: 'Seat 1', st: 'nomatch', utr: 'REJECTED_UTR_1', timerStart: '' }
   ];
@@ -1383,14 +1425,17 @@ runTest(31, 'Option A Take Out: Rejected UTR (nomatch) passenger returned cleanl
   }).getContent());
 
   if (!res.ok) return { pass: false, details: `takeOutRider failed: ${JSON.stringify(res)}` };
-  if (res.refundCreated === true || res.refundId || mockSpreadsheet.getSheetByName('Refunds')) {
-    return { pass: false, details: `CRITICAL: Refund artifact created for nomatch rider: ${JSON.stringify(res)}` };
+  if (res.refundRaised || res.refundId) {
+    return { pass: false, details: `CRITICAL: Refund raised for a nomatch rider: ${JSON.stringify(res)}` };
+  }
+  if (sandbox.rows_('Refunds').some(r => r.Ref === 'NOMATCH_TAKEOUT_RIDER')) {
+    return { pass: false, details: 'CRITICAL: a refund row exists for a rider who never paid' };
   }
 
   return { pass: true, details: 'Option A verified: nomatch rider taken out with zero refund created.' };
 });
 
-runTest(32, 'Option A Cab Dismissal: dismissCab returns nomatch passenger with zero Refunds sheet created', () => {
+runTest(32, 'Option A Cab Dismissal: dismissing a cab of nomatch riders raises NO refunds', () => {
   const dismissRiders = [
     { cus: 'DISMISS_NOMATCH_RIDER', seat: 'Seat 1', st: 'nomatch', utr: 'REJECTED_UTR_2' }
   ];
@@ -1405,8 +1450,11 @@ runTest(32, 'Option A Cab Dismissal: dismissCab returns nomatch passenger with z
   }).getContent());
 
   if (!res.ok) return { pass: false, details: `dismissCab failed: ${JSON.stringify(res)}` };
-  if (res.refundsCreated || mockSpreadsheet.getSheetByName('Refunds')) {
-    return { pass: false, details: `CRITICAL: dismissCab created refund(s): ${JSON.stringify(res)}` };
+  if (res.refundsRaised) {
+    return { pass: false, details: `CRITICAL: dismissCab raised refund(s) for a nomatch rider: ${JSON.stringify(res)}` };
+  }
+  if (sandbox.rows_('Refunds').some(r => r.Ref === 'DISMISS_NOMATCH_RIDER')) {
+    return { pass: false, details: 'CRITICAL: a refund row exists for a rider who never paid' };
   }
 
   return { pass: true, details: 'dismissCab returned nomatch rider cleanly with zero refunds created.' };

@@ -17,6 +17,11 @@
  *      Web app address ends in /exec.
  */
 
+/* Bumped whenever the shape of what adminPools returns changes. admin.html compares
+   this against ADMIN_EXPECTS_VERSION; a mismatch means the /exec URL is still serving
+   an older deployment and the Web App needs republishing as a NEW VERSION. */
+var SCRIPT_VERSION = '2026-12-08.1';
+
 var TABS = {
   Leads: ['Ref','Name','WhatsApp','Home','Home pin','Home (Google Maps)','Office','Office pin','Office (Google Maps)',
           'Company','Friend Ref','Emergency name','Emergency phone','Login time','Logout time','Days','Other timings',
@@ -354,6 +359,7 @@ function handleDispatch_(p, fn) {
   if (fn === 'adminPools') {
     return json_({
       ok: true,
+      scriptVersion: SCRIPT_VERSION,
       leads: rows_('Leads'),
       pools: rows_('Pools'),
       cabs: rows_('Cabs'),

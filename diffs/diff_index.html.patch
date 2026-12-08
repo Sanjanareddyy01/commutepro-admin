@@ -1,0 +1,717 @@
+--- baseline_v2/index.html	2026-12-08 08:49:28.008719131 +0530
++++ proj_in/index.html	2026-12-08 09:01:03.245171400 +0530
+@@ -1232,12 +1232,62 @@
+ </div>
+ 
+ <script>
+-/* ===== CONNECT TO YOUR SHEET: paste your Apps Script web app address between the quotes (it ends in /exec) =====
+-   Leave it empty (or set via localStorage.getItem('cp_endpoint')) and the page works in local preview mode. */
++/* ===== CONNECT TO YOUR SHEET =====================================================
++   PASTE YOUR APPS SCRIPT WEB APP ADDRESS BETWEEN THE QUOTES BELOW. It ends in /exec.
++   Until you do, this page runs in local preview mode and NOTHING a rider types is
++   saved to the sheet -- that is why registrations were not arriving.
++   Deploy > Manage deployments > copy the Web app URL, then paste it here.
++   A single device can override it with localStorage.setItem('cp_endpoint', '...'). */
++var CP_DEFAULT_ENDPOINT = 'PASTE_APPS_SCRIPT_EXEC_URL_HERE';
++
+ window.CP_ENDPOINT = window.CP_ENDPOINT || (function() {
+-  try { return localStorage.getItem('cp_endpoint') || ''; } catch(e) { return ''; }
++  var stored = '';
++  try { stored = localStorage.getItem('cp_endpoint') || ''; } catch(e) { stored = ''; }
++  return stored || CP_DEFAULT_ENDPOINT;
+ })();
+ 
++/* The one rule for "is the backend usable". Used by epOk(), sync() and cpPostLead()
++   so the placeholder can never be mistaken for a real endpoint. */
++window.cpEndpointReady = function(){
++  var ep = String(window.CP_ENDPOINT || '').trim();
++  if (!ep || ep === 'PASTE_APPS_SCRIPT_EXEC_URL_HERE') return false;
++  return /^https:\/\/script\.google\.com\/.+\/exec(\?.*)?$/.test(ep);
++};
++
++/* Never continue silently: log once, and show the rider a non-blocking notice. */
++window.cpWarnEndpoint = function(){
++  if (window.cpEndpointWarned) return;
++  window.cpEndpointWarned = true;
++  console.error('[CommutePro] CP_ENDPOINT is not set (value: ' +
++    JSON.stringify(String(window.CP_ENDPOINT || '')) + '). Registrations are NOT reaching ' +
++    'the sheet. Set CP_DEFAULT_ENDPOINT in index.html to your Apps Script Web App /exec URL.');
++};
++
++/* Non-blocking banner, drawn once, using the page's existing .note style.
++   The rider can still complete every step; nothing is gated on this. */
++window.cpEndpointNotice = function(){
++  try {
++    if (window.cpEndpointReady()) return;
++    window.cpWarnEndpoint();
++    if (document.getElementById('cpEpNotice')) return;
++    var host = document.getElementById('screen');
++    if (!host || !host.parentNode) return;
++    var n = document.createElement('div');
++    n.id = 'cpEpNotice';
++    n.className = 'note';
++    n.setAttribute('role', 'status');
++    n.style.cssText = 'margin:0 0 10px;border:1px solid #E9343A;color:#8A1F23';
++    n.textContent = 'Preview mode: this page is not connected to the office sheet yet, ' +
++      'so nothing you enter here is being saved. You can still look around.';
++    host.parentNode.insertBefore(n, host);
++  } catch(e) {}
++};
++if (document.readyState === 'loading') {
++  document.addEventListener('DOMContentLoaded', function(){ window.cpEndpointNotice(); });
++} else {
++  window.cpEndpointNotice();
++}
++
+ /* ===== SUPPORT HELPLINE: the one place this number is set =====
+    This was hard-coded in five places in the page. It now lives here only.
+    The value below is the number that was already in the file. VERIFY IT, then either
+@@ -1250,6 +1300,19 @@
+ })();
+ window.CP_SUPPORT_EMAIL = window.CP_SUPPORT_EMAIL || 'commutepro.co@gmail.com';
+ 
++/* ===== REGISTRATION WHATSAPP NUMBER ==============================================
++   Where a finished registration is sent from the Price screen. This is DELIBERATELY
++   a different number from CP_SUPPORT_PHONE above: the helpline is unchanged.
++   Set it to '' to drop the WhatsApp step entirely -- the Price screen then goes
++   straight to "Filling up" as before and the support fallback stays on the page.
++   Format: country code and number, digits only. */
++window.CP_REGISTRATION_WA = (window.CP_REGISTRATION_WA !== undefined) ? window.CP_REGISTRATION_WA : '919398495817';
++
++function cpRegWaDigits(){ return String(window.CP_REGISTRATION_WA || '').replace(/\D/g, ''); }
++function cpRegWaReady(){ return cpRegWaDigits().length >= 10; }
++window.cpRegWaDigits = cpRegWaDigits;
++window.cpRegWaReady = cpRegWaReady;
++
+ /* Helpers used wherever the helpline is shown. */
+ function supportDigits(){ return String(window.CP_SUPPORT_PHONE || '').replace(/\D/g, ''); }
+ function supportSet(){ return supportDigits().length >= 10; }
+@@ -5379,7 +5442,11 @@
+       (hasBoth && RIDE_OPTION === '2ways' ? 'two cabs, two seats' : 'one cab, one seat') + '</small></div>' +
+       '<span class="tot">₹' + currentTotal.toLocaleString('en-IN') + '</span></div></div>';
+ 
+-    h += '<button class="btn">Join the pool · ₹' + currentTotal.toLocaleString('en-IN') + '/week</button>' +
++    h += '<button class="btn">' +
++      ((window.cpRegWaReady && window.cpRegWaReady())
++        ? 'Continue on WhatsApp · ₹'
++        : 'Join the pool · ₹') +
++      currentTotal.toLocaleString('en-IN') + '/week</button>' +
+       '<div class="note">Nothing is paid now. You pay only once a cab is full and confirmed.</div>';
+     return h;
+   }
+@@ -6201,7 +6268,8 @@
+     if(TIMES[sWhich] && range.indexOf(TIMES[sWhich]) >= 0 && !CIRC[sWhich].time){
+       curIdx = range.indexOf(TIMES[sWhich]);
+     }
+-    var newIdx = (curIdx + sDelta + range.length) % range.length;
++    // Clamp at both ends: the dial must not wrap past the arc.
++    var newIdx = Math.max(0, Math.min(range.length - 1, curIdx + sDelta));
+     CIRC[sWhich].idx = newIdx;
+     CIRC[sWhich].time = range[newIdx];
+     TIMES[sWhich] = ''; // unselect predefined chip
+@@ -6424,26 +6492,25 @@
+ }
+ var ALL_HALF_HOURS = getHalfHoursList();
+ 
+-// Full 24-hour 30-min interval ranges (48 slots, exact 30-minute step everywhere with zero jumps)
+-// Morning dial starts at 10:30 AM and steps cleanly every 30 min through 24h
+-var CIRC_RANGE_REACH = (function(){
+-  var start = ALL_HALF_HOURS.indexOf('10:30');
++// Dial ranges. The ring keeps 48 half-hour positions, but only 44 are
++// selectable, so the 4 unselectable slots show as a visible gap.
++//   Reach: 10:30 AM -> 8:00 AM next day (44 slots)
++//   Leave:  7:30 PM -> 5:00 PM next day (44 slots)
++var CIRC_RING_POSITIONS = 48;
++var CIRC_SELECTABLE_SLOTS = 44;
++var CIRC_DIAL_START = { reach: '10:30', leave: '19:30' };
++function buildCircRange_(startHHMM){
++  var start = ALL_HALF_HOURS.indexOf(startHHMM);
+   var res = [];
+-  for (var i = 0; i < 48; i++) {
+-    res.push(ALL_HALF_HOURS[(start + i) % 48]);
++  if (start < 0) return res;
++  for (var i = 0; i < CIRC_SELECTABLE_SLOTS; i++) {
++    res.push(ALL_HALF_HOURS[(start + i) % CIRC_RING_POSITIONS]);
+   }
+   return res;
+-})();
++}
++var CIRC_RANGE_REACH = buildCircRange_(CIRC_DIAL_START.reach);
+ 
+-// Evening dial starts at 7:30 PM (19:30) and steps cleanly every 30 min through 24h
+-var CIRC_RANGE_LEAVE = (function(){
+-  var start = ALL_HALF_HOURS.indexOf('19:30');
+-  var res = [];
+-  for (var i = 0; i < 48; i++) {
+-    res.push(ALL_HALF_HOURS[(start + i) % 48]);
+-  }
+-  return res;
+-})();
++var CIRC_RANGE_LEAVE = buildCircRange_(CIRC_DIAL_START.leave);
+ var BANDS=[['em','Early morning',120,480],['af','Afternoon',720,1020],['mn','Midnight',1170,1440]],DL=['M','T','W','T','F'];
+ var cpStyle=document.createElement('style');cpStyle.textContent='.rng{width:100%;accent-color:var(--a);margin:8px 0 4px}';document.head.appendChild(cpStyle);
+ 
+@@ -6457,7 +6524,7 @@
+ /* --- payment waiting for the office: poll the sheet, and survive a closed tab --- */
+ var PAYPOLL=null;
+ function payPollStop(){ if(PAYPOLL){ clearInterval(PAYPOLL); PAYPOLL=null; } }
+-function epOk(){ var ep=window.CP_ENDPOINT; return !!(ep && /^https:\/\/script\.google\.com\//.test(ep)); }
++function epOk(){ return !!(window.cpEndpointReady && window.cpEndpointReady()); }
+ var PENDING_STAGE='checking';
+ function savePending(stage){
+   try{ localStorage.setItem('cp.pending',JSON.stringify({
+@@ -6540,6 +6607,18 @@
+   setSeats: function(am, pm){ seatPick = am; seatPickPM = pm; },
+   getState: function(){ return { tripWay: tripWay, RIDE_OPTION: RIDE_OPTION, seatPick: seatPick, seatPickPM: seatPickPM, utr: PAY.utr }; }
+ };
++// Bridge for the circular-dial drag handlers. They live in their own IIFE at the
++// bottom of this file and cannot see these script-scope values; without this
++// they threw "CIRC is not defined" on the first pointer event and never moved.
++window.cpDial = {
++  CIRC: CIRC,
++  TIMES: TIMES,
++  ringPositions: CIRC_RING_POSITIONS,
++  rangeFor: function(k){ return k === 'reach' ? CIRC_RANGE_REACH : CIRC_RANGE_LEAVE; },
++  startPos: function(k){ var i = ALL_HALF_HOURS.indexOf(CIRC_DIAL_START[k] || '00:00'); return i < 0 ? 0 : i; },
++  fmt: fmt,
++  tmRefresh: function(){ tmRefresh(); }
++};
+ var STEPNUM={details:1,pickup:2,office:3,timings:4,filling:5,confirmed:5,'seat chosen':5,checking:5,paid:5,verified:6,waitlist:0};
+ function gmaps(la,ln){ return 'https://www.google.com/maps?q='+(+la).toFixed(5)+','+(+ln).toFixed(5); }
+ function sync(status){
+@@ -6566,11 +6645,31 @@
+    It never rejects, so no call site can crash on it. */
+ function cpPostLead(d){
+   var ep=window.CP_ENDPOINT;
+-  if(!(ep && /^https:\/\/script\.google\.com\//.test(ep))){
+-    /* No backend configured: local preview only. Nothing is saved and we say so. */
++  if(!(window.cpEndpointReady && window.cpEndpointReady())){
++    /* No backend configured: local preview only. Nothing is saved, we log it once
++       and we say so to the caller -- we never pretend the row was written. */
++    if(window.cpWarnEndpoint) window.cpWarnEndpoint();
++    if(window.cpEndpointNotice) window.cpEndpointNotice();
+     return Promise.resolve({ok:false,offline:true,
+       error:'This page is not connected to the office sheet yet, so nothing was saved.'});
+   }
++  /* One post, and on a transport-level failure exactly one retry. A refusal from the
++     sheet itself is not retried -- re-sending would risk a duplicate row. */
++  return cpPostOnce_(ep,d).then(function(res){
++    if(res && res.ok) return res;
++    if(!res || !res.retryable) return res;
++    window.CP_RETRIED = true;
++    return cpPostOnce_(ep,d).then(function(res2){
++      if(res2 && !res2.ok){
++        res2.error = (res2.error||'Could not save.') + ' (tried twice)';
++      }
++      return res2;
++    });
++  });
++}
++
++/* A single POST attempt. Resolves {ok:true,...} or {ok:false,error,retryable}. */
++function cpPostOnce_(ep,d){
+   return fetch(ep,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(d)})
+     .then(function(r){
+       if(!r.ok) throw new Error('The office sheet answered with an error ('+r.status+').');
+@@ -6586,15 +6685,89 @@
+     })
+     .catch(function(e){
+       var msg=(e&&e.message)||String(e);
+-      if(/Failed to fetch|NetworkError|Load failed/i.test(msg)){
+-        msg='Could not reach the office sheet. Please check your connection and try again.';
++      var retryable=false;
++      if(/Failed to fetch|NetworkError|Load failed|answered with an error/i.test(msg)){
++        retryable=true;
++        if(!/answered with an error/i.test(msg)){
++          msg='Could not reach the office sheet. Please check your connection and try again.';
++        }
+       }
+       window.CP_LAST_ERR=msg;
+-      return {ok:false,error:msg};
++      console.error('[CommutePro] save failed: '+msg);
++      return {ok:false,error:msg,retryable:retryable};
+     });
+ }
+ window.cpPostLead=function(d){ return cpPostLead(d); };
+ 
++/* ===== TASK 4: the registration message handed to WhatsApp =====================
++   Plain lines, no emergency-contact data, kept well under ~1500 characters.
++   Everything here is the rider's own entered data -- nothing is invented. */
++function cpRegWaMessage(){
++  var L=[];
++  function add(label,val){ if(val!==null&&val!==undefined&&String(val).trim()!=='') L.push(label+': '+val); }
++  var sets=[];
++  try{ sets=bookedSets()||[]; }catch(e){ sets=[]; }
++  var hasHome=LOC.home.set||LOC.home.outside, hasOff=LOC.office.set||LOC.office.outside;
++
++  L.push('CommutePro registration');
++  L.push('');
++  add('Referral ID', REF.id||'');
++  add('Name', REF.name||'');
++  add('Phone', REF.phone||'');
++  if(REF.friend) add('Referred by', REF.friend);
++  L.push('');
++  add('Pickup area', LOC.home.label || (hasHome?'Dropped pin':''));
++  if(LOC.home.areaNames && LOC.home.areaNames.length) add('Pickup zone', LOC.home.areaNames.join(' / '));
++  if(hasHome) add('Pickup map', gmaps(LOC.home.lat, LOC.home.lng));
++  L.push('');
++  add('Office', EX.office || LOC.office.label || (hasOff?'Dropped pin':''));
++  if(LOC.office.areaNames && LOC.office.areaNames.length) add('Office zone', LOC.office.areaNames.join(' / '));
++  if(hasOff) add('Office map', gmaps(LOC.office.lat, LOC.office.lng));
++  L.push('');
++  for(var i=0;i<sets.length;i++){
++    var s=sets[i];
++    var lbl=(s.dir==='morning')?'Reach office by':'Leave office at';
++    add(lbl, s.time + (s.days && s.days.length ? ' on ' + dl(s.days) : ''));
++  }
++  var oth='';
++  try{ oth=othText()||''; }catch(e){ oth=''; }
++  if(oth) add('Other timings', oth);
++  L.push('');
++  var rideLabel = (RIDE_OPTION==='drop_only') ? 'Morning only (home to office)'
++                : (RIDE_OPTION==='pickup_only') ? 'Evening only (office to home)'
++                : (sets.length>1 ? 'Two way' : 'One way');
++  add('Ride type', rideLabel);
++  add('Seater', seater ? (seater + ' seater') : '');
++  var pr=0, wk=0;
++  try{ pr=perRide()||0; }catch(e){ pr=0; }
++  try{ wk=weekTotal()||0; }catch(e){ wk=0; }
++  var legsPerDay = sets.length || 1;
++  if(pr) add('Price per day', '₹' + (pr*legsPerDay).toLocaleString('en-IN') + ' (' + legsPerDay + ' ride' + (legsPerDay>1?'s':'') + ' a day)');
++  if(wk) add('Weekly total', '₹' + wk.toLocaleString('en-IN'));
++
++  var out=L.join('\n').replace(/\n{3,}/g,'\n\n').trim();
++  if(out.length>1500) out=out.slice(0,1497)+'...';
++  return out;
++}
++window.cpRegWaMessage = function(){ return cpRegWaMessage(); };
++
++/* The interstitial after WhatsApp opens. The panel CANNOT tell whether the rider
++   actually pressed Send in WhatsApp -- it only knows the message was handed over --
++   so the rider confirms it themselves. */
++function showWaSent(){
++  $('stp').textContent='STEP 5 OF 5';
++  $('screen').className='screen';
++  $('screen').innerHTML='<div class="guide"><span id="slot"></span><span class="bubble r">I have opened WhatsApp with your details filled in. Press Send there, then come straight back.</span></div>'+
++    '<h2 class="hh">Press Send in WhatsApp, then come back here</h2>'+
++    '<p class="lead">Your registration is sitting in WhatsApp as a ready message. Press <b>Send</b> there, then return to this page and continue.</p>'+
++    '<div class="note">This page cannot see your WhatsApp, so it cannot tell whether the message went. If WhatsApp did not open, use the button below to try again.</div>'+
++    '<button class="btn" data-cp="wasent">I\'ve sent it, continue</button>'+
++    '<button class="btn2 wa" data-cp="waretry">Open WhatsApp again</button>';
++  var slot=$('screen').querySelector('#slot');
++  if(slot) slot.outerHTML=mascot('m-pool',54,'sing');
++  wireMascots($('screen'));
++}
++
+ /* referral screen, shown after step 1 */
+ function showRef(){
+   $('stp').textContent='STEP 1 OF 5';
+@@ -6615,21 +6788,31 @@
+   var isReach = (k === 'reach');
+   var range = isReach ? CIRC_RANGE_REACH : CIRC_RANGE_LEAVE;
+   var state = CIRC[k];
+-  var idx = ((state.idx || 0) % range.length + range.length) % range.length;
++  // Out-of-range saved values fall back to the first slot rather than wrapping.
++  var idx = +state.idx;
++  if (!isFinite(idx) || idx < 0 || idx > range.length - 1) idx = 0;
++  if (state.time && range.indexOf(state.time) >= 0) idx = range.indexOf(state.time);
+   state.idx = idx;
+-  var curTime = range[idx] || range[0];
++  var curTime = range[idx] || range[0] || '';
+   state.time = curTime;
+   
+-  // Angle calculations for SVG circular slider
+-  var totalSlots = range.length; // 48 half-hour slots (30-min steps)
+-  var fraction = idx / totalSlots;
+-  var angleRad = fraction * 2 * Math.PI - (Math.PI / 2);
++  // Geometry on the 48-position ring. The slot index counts along the
++  // selectable arc; the ring position is where that slot physically sits.
++  var ring = CIRC_RING_POSITIONS;
++  var startP = ALL_HALF_HOURS.indexOf(CIRC_DIAL_START[k] || '00:00');
++  if (startP < 0) startP = 0;
++  var ringPos = ((startP + idx) % ring + ring) % ring;
++  var angleRad = (ringPos / ring) * 2 * Math.PI - (Math.PI / 2);
+   var r = 70;
+   var cx = 100, cy = 100;
+   var hx = cx + r * Math.cos(angleRad);
+   var hy = cy + r * Math.sin(angleRad);
+   var circLen = 2 * Math.PI * r;
+-  var dashOffset = circLen * (1 - fraction);
++  // Progress measured from the arc start, so it is never drawn across the gap.
++  var progLen = circLen * (idx / ring);
++  // Light grey track covers only the selectable span; the gap stays bare.
++  var selLen = circLen * (range.length / ring);
++  var trackRotate = (startP / ring) * 360 - 90;
+   
+   var title = isReach ? 'Reach Office' : 'Leave Office';
+   var timeFmt = fmt(curTime);
+@@ -6638,8 +6821,8 @@
+     '<div style="font-size:12px;font-weight:700;color:var(--ink-2);margin-bottom:8px">Circular Time Dial (30-min steps)</div>' +
+     '<div style="position:relative;width:200px;height:200px;margin:0 auto;user-select:none;-webkit-user-select:none;touch-action:none" data-circ-dial="' + k + '">' +
+       '<svg width="200" height="200" viewBox="0 0 200 200" style="overflow:visible;cursor:pointer;touch-action:none">' +
+-        '<circle cx="100" cy="100" r="70" stroke="#E2E6EA" stroke-width="12" fill="none"/>' +
+-        '<circle id="circArc-' + k + '" cx="100" cy="100" r="70" stroke="#1B191D" stroke-width="12" fill="none" stroke-dasharray="' + circLen.toFixed(2) + '" stroke-dashoffset="' + dashOffset.toFixed(2) + '" stroke-linecap="round" transform="rotate(-90 100 100)"/>' +
++        '<circle cx="100" cy="100" r="70" stroke="#E2E6EA" stroke-width="12" fill="none" stroke-dasharray="' + selLen.toFixed(2) + ' ' + circLen.toFixed(2) + '" transform="rotate(' + trackRotate.toFixed(2) + ' 100 100)"/>' +
++        '<circle id="circArc-' + k + '" cx="100" cy="100" r="70" stroke="#1B191D" stroke-width="12" fill="none" stroke-dasharray="' + progLen.toFixed(2) + ' ' + circLen.toFixed(2) + '" transform="rotate(' + trackRotate.toFixed(2) + ' 100 100)" style="pointer-events:none"/>' +
+         '<circle id="circKnobHit-' + k + '" data-circ-knob="' + k + '" cx="' + hx.toFixed(2) + '" cy="' + hy.toFixed(2) + '" r="28" fill="transparent" style="cursor:grab;cursor:-webkit-grab;touch-action:none"/>' +
+         '<circle id="circKnob-' + k + '" class="circ-knob" data-circ-knob="' + k + '" cx="' + hx.toFixed(2) + '" cy="' + hy.toFixed(2) + '" r="14" fill="#E9343A" stroke="#FFFFFF" stroke-width="3.5" style="cursor:grab;cursor:-webkit-grab;filter:drop-shadow(0 2px 6px rgba(0,0,0,0.4));touch-action:none"/>' +
+       '</svg>' +
+@@ -6649,9 +6832,6 @@
+         '<span style="font-size:11px;font-weight:700;color:var(--ok)">30 min step</span>' +
+       '</div>' +
+     '</div>' +
+-    '<div style="padding:4px 8px 0">' +
+-      '<input type="range" class="rng" data-circ-slider="' + k + '" min="0" max="' + (totalSlots - 1) + '" step="1" value="' + idx + '" aria-label="Slide by 30 minute intervals" style="touch-action:pan-y">' +
+-    '</div>' +
+     '<div style="display:flex;gap:10px;justify-content:center;margin-top:8px">' +
+       '<button type="button" class="btn2" data-circ-step="' + k + ':-1" style="width:110px;padding:8px 0;font-size:13px;font-weight:800">− 30 min</button>' +
+       '<button type="button" class="btn2" data-circ-step="' + k + ':1" style="width:110px;padding:8px 0;font-size:13px;font-weight:800">+ 30 min</button>' +
+@@ -7042,7 +7222,22 @@
+     syncWay(); sync('timings'); return show(byTab('5 Price'));
+   }
+ 
+-  if(tab==='5 Price'){RUN=true;sync('filling');return show(byTab('6 Filling up'));}
++  if(tab==='5 Price'){
++    RUN=true;
++    if(cpRegWaReady()){
++      /* window.open MUST be called synchronously in this click, or the browser
++         treats it as an unrequested popup and blocks it. */
++      var waUrl='https://wa.me/'+cpRegWaDigits()+'?text='+encodeURIComponent(cpRegWaMessage());
++      var w=null;
++      try{ w=window.open(waUrl,'_blank'); }catch(e){ w=null; }
++      if(!w){ try{ location.href=waUrl; }catch(e2){} }
++      sync('filling');            /* in parallel; the handoff does not wait on it */
++      return showWaSent();
++    }
++    /* No registration number set: unchanged behaviour, support fallback stays. */
++    sync('filling');
++    return show(byTab('6 Filling up'));
++  }
+ 
+   // STEP 6 VALIDATION: Registered company, office serviced, pickup serviced, emergency contact
+   if(tab==='6 Filling up'){
+@@ -7196,6 +7391,16 @@
+   if(a==='mday'){var di=+t.dataset.d,pi=DAYSEL.indexOf(di);if(pi>-1)DAYSEL.splice(pi,1);else DAYSEL.push(di);DAYSEL.sort();mdaysRender();var te0=document.getElementById('step4Err');if(te0&&DAYSEL.length)te0.style.display='none';say('m-time',DAYSEL.length?'happy':'think',DAYSEL.length?(DAYSEL.length===5?'All five days. Easiest for me to pair.':'Noted. '+daysText()+'.'):'Pick at least one day and I will start looking.');return;}
+   if(a==='bday'){var x=OTH[t.dataset.b],d=+t.dataset.d,p=x.d.indexOf(d);if(p>-1)x.d.splice(p,1);else x.d.push(d);x.d.sort();othRefresh();say('m-time','happy','Noted. I will look at those times too.');return;}
+   if(a==='wday'){var q=WAIT.days.indexOf(+t.dataset.d);if(q>-1)WAIT.days.splice(q,1);else WAIT.days.push(+t.dataset.d);WAIT.days.sort();renderWait();return;}
++  if(a==='wasent'){ return show(byTab('6 Filling up')); }
++  if(a==='waretry'){
++    if(cpRegWaReady()){
++      var waUrl2='https://wa.me/'+cpRegWaDigits()+'?text='+encodeURIComponent(cpRegWaMessage());
++      var w2=null;
++      try{ w2=window.open(waUrl2,'_blank'); }catch(e){ w2=null; }
++      if(!w2){ try{ location.href=waUrl2; }catch(e3){} }
++    }
++    return;
++  }
+   if(a==='wljoin'){if(!WAIT.days.length)return;WAIT.joined=true;sync('waitlist');renderWait();return;}
+ });
+ 
+@@ -7685,123 +7890,148 @@
+   });
+ })();
+ 
+-// Interactive drag, click, and 30-min range slider rotation for circular time sliders
++// Interactive drag and click rotation for the circular time dials.
++// NOTE: this IIFE is separate from the main app IIFE above and therefore cannot
++// see its script-scope values (CIRC, the ranges, fmt, tmRefresh). Reaching them
++// through window.cpDial is what makes dragging work at all -- referencing them
++// directly threw "CIRC is not defined" on the first pointer event.
+ (function(){
+   var isDragging = false;
+   var activeDialKey = null;
+   var dialCenter = { x: 0, y: 0 };
+ 
++  function bridge(){ return window.cpDial || null; }
++
++  function rangeFor(which){
++    var b = bridge();
++    return (b && b.rangeFor) ? (b.rangeFor(which) || []) : [];
++  }
++
++  function ringCount(){
++    var b = bridge();
++    return (b && b.ringPositions) || 48;
++  }
++
++  function startPos(which){
++    var b = bridge();
++    return (b && b.startPos) ? b.startPos(which) : 0;
++  }
++
++  /* Ring position (0..47) occupied by a selectable slot index. */
++  function ringPosFor(which, slotIdx){
++    var ring = ringCount();
++    return ((startPos(which) + slotIdx) % ring + ring) % ring;
++  }
++
+   function applyCircSlot(which, slotIdx){
+-    if (!which || !CIRC[which]) return;
+-    var range = (which === 'reach') ? CIRC_RANGE_REACH : CIRC_RANGE_LEAVE;
+-    var totalSlots = range.length;
+-    slotIdx = ((slotIdx % totalSlots) + totalSlots) % totalSlots;
++    var b = bridge();
++    if (!b || !which || !b.CIRC || !b.CIRC[which]) return;
++    var range = rangeFor(which);
++    var total = range.length;
++    if (!total) return;
++
++    // Clamp, never wrap: slot 0 and the last slot are the two ends of the arc.
++    if (!isFinite(slotIdx)) slotIdx = 0;
++    if (slotIdx < 0) slotIdx = 0;
++    if (slotIdx > total - 1) slotIdx = total - 1;
+     var curTime = range[slotIdx];
+ 
+-    CIRC[which].idx = slotIdx;
+-    CIRC[which].time = curTime;
+-    TIMES[which] = ''; // clear predefined chip
++    b.CIRC[which].idx = slotIdx;
++    b.CIRC[which].time = curTime;
++    if (b.TIMES) b.TIMES[which] = '';   // a dial time clears any predefined chip
+ 
+-    var fraction = slotIdx / totalSlots;
+-    var angleRad = fraction * 2 * Math.PI - (Math.PI / 2);
++    var ring = ringCount();
++    var pos = ringPosFor(which, slotIdx);
+     var r = 70;
++    var angleRad = (pos / ring) * 2 * Math.PI - (Math.PI / 2);
+     var hx = 100 + r * Math.cos(angleRad);
+     var hy = 100 + r * Math.sin(angleRad);
+-    var circLen = 2 * Math.PI * r;
+-    var dashOffset = circLen * (1 - fraction);
+ 
+     var knob = document.getElementById('circKnob-' + which);
+-    if (knob) {
+-      knob.setAttribute('cx', hx.toFixed(2));
+-      knob.setAttribute('cy', hy.toFixed(2));
+-    }
++    if (knob) { knob.setAttribute('cx', hx.toFixed(2)); knob.setAttribute('cy', hy.toFixed(2)); }
+     var knobHit = document.getElementById('circKnobHit-' + which);
+-    if (knobHit) {
+-      knobHit.setAttribute('cx', hx.toFixed(2));
+-      knobHit.setAttribute('cy', hy.toFixed(2));
+-    }
++    if (knobHit) { knobHit.setAttribute('cx', hx.toFixed(2)); knobHit.setAttribute('cy', hy.toFixed(2)); }
++
++    // Progress arc measured from the start of the selectable span, so it can
++    // never be drawn across the 4-slot gap.
+     var arc = document.getElementById('circArc-' + which);
+     if (arc) {
+-      arc.setAttribute('stroke-dashoffset', dashOffset.toFixed(2));
++      var circLen = 2 * Math.PI * r;
++      var progLen = circLen * (slotIdx / ring);
++      arc.setAttribute('stroke-dasharray', progLen.toFixed(2) + ' ' + circLen.toFixed(2));
+     }
++
+     var timeText = document.getElementById('circTime-' + which);
+-    if (timeText) {
+-      timeText.textContent = fmt(curTime);
+-    }
+-    var rangeInp = document.querySelector('[data-circ-slider="' + which + '"]');
+-    if (rangeInp && +rangeInp.value !== slotIdx) {
+-      rangeInp.value = String(slotIdx);
+-    }
++    if (timeText && b.fmt) timeText.textContent = b.fmt(curTime);
++
+     var tag = document.getElementById('tmTag-' + which);
+-    if (tag) {
+-      tag.textContent = fmt(curTime) + ' (Other)';
+-      tag.className = 'tag ok';
+-    }
++    if (tag && b.fmt) { tag.textContent = b.fmt(curTime) + ' (Other)'; tag.className = 'tag ok'; }
+ 
+     var dialEl = document.querySelector('[data-circ-dial="' + which + '"]');
+     if (dialEl) {
+       var pBox = dialEl.closest('.status');
+       if (pBox) {
+         var chips = pBox.querySelectorAll('[data-cp="tmchip"]');
+-        for (var c = 0; c < chips.length; c++) {
+-          chips[c].classList.remove('on');
+-        }
++        for (var c = 0; c < chips.length; c++) chips[c].classList.remove('on');
+       }
+     }
+   }
+ 
+   function getPointerCoords(e){
+-    if (e.touches && e.touches.length > 0) {
+-      return { x: e.touches[0].clientX, y: e.touches[0].clientY };
+-    }
+-    if (e.changedTouches && e.changedTouches.length > 0) {
+-      return { x: e.changedTouches[0].clientX, y: e.changedTouches[0].clientY };
+-    }
++    if (e.touches && e.touches.length > 0) return { x: e.touches[0].clientX, y: e.touches[0].clientY };
++    if (e.changedTouches && e.changedTouches.length > 0) return { x: e.changedTouches[0].clientX, y: e.changedTouches[0].clientY };
+     return { x: e.clientX, y: e.clientY };
+   }
+ 
+-  function updateDialFromPointer(e){
+-    if (!isDragging || !activeDialKey) return;
+-    var coords = getPointerCoords(e);
+-    if (coords.x == null || coords.y == null) return;
+-
+-    var which = activeDialKey;
+-    var range = (which === 'reach') ? CIRC_RANGE_REACH : CIRC_RANGE_LEAVE;
+-    var totalSlots = range.length;
++  /* Pointer angle -> selectable slot index. An angle that lands in the 4-slot
++     gap snaps to whichever end of the arc is nearer, instead of wrapping. */
++  function slotFromPointer(which, coords){
++    var ring = ringCount();
++    var total = rangeFor(which).length;
++    if (!total) return 0;
+ 
+     var dx = coords.x - dialCenter.x;
+     var dy = coords.y - dialCenter.y;
+-    var rad = Math.atan2(dy, dx);
+-    var deg = rad * 180 / Math.PI;
++    var deg = Math.atan2(dy, dx) * 180 / Math.PI;
+     var normDeg = (deg + 90 + 360) % 360;
++    var pos = Math.round((normDeg / 360) * ring) % ring;
++
++    var offset = ((pos - startPos(which)) % ring + ring) % ring;  // 0..ring-1 from arc start
++    if (offset < total) return offset;                            // on the arc
++
++    var distToLast = offset - (total - 1);   // steps forward past the last slot
++    var distToFirst = ring - offset;         // steps back round to slot 0
++    return (distToLast <= distToFirst) ? (total - 1) : 0;
++  }
++
++  function updateDialFromPointer(e){
++    if (!isDragging || !activeDialKey) return;
++    var coords = getPointerCoords(e);
++    if (coords.x == null || coords.y == null) return;
++    applyCircSlot(activeDialKey, slotFromPointer(activeDialKey, coords));
++  }
+ 
+-    var slotIdx = Math.round((normDeg / 360) * totalSlots) % totalSlots;
+-    applyCircSlot(which, slotIdx);
++  function closestDial(target){
++    return (target && target.closest) ? target.closest('[data-circ-dial]') : null;
+   }
+ 
+   function startDrag(e, dialEl){
+-    var which = dialEl.dataset.circDial;
+-    if (!which || !CIRC[which]) return;
++    var b = bridge();
++    var which = dialEl.getAttribute('data-circ-dial');
++    if (!b || !which || !b.CIRC || !b.CIRC[which]) return;
+ 
+     isDragging = true;
+     activeDialKey = which;
+ 
+     var rect = dialEl.getBoundingClientRect();
+-    dialCenter = {
+-      x: rect.left + rect.width / 2,
+-      y: rect.top + rect.height / 2
+-    };
++    dialCenter = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+ 
+     var knob = document.getElementById('circKnob-' + which);
+-    if (knob) {
+-      knob.style.cursor = 'grabbing';
+-      knob.style.cursor = '-webkit-grabbing';
+-    }
++    if (knob) knob.style.cursor = 'grabbing';
+ 
+     if (e.pointerId != null && dialEl.setPointerCapture) {
+       try { dialEl.setPointerCapture(e.pointerId); } catch(err){}
+     }
+-
+     updateDialFromPointer(e);
+   }
+ 
+@@ -7810,80 +8040,44 @@
+     var which = activeDialKey;
+     isDragging = false;
+     activeDialKey = null;
+-
+     if (which) {
+       var knob = document.getElementById('circKnob-' + which);
+-      if (knob) {
+-        knob.style.cursor = 'grab';
+-        knob.style.cursor = '-webkit-grab';
+-      }
+-      tmRefresh();
++      if (knob) knob.style.cursor = 'grab';
++      var b = bridge();
++      // Re-render so knob, arc, centre text and the "(Other)" tag all agree.
++      if (b && b.tmRefresh) b.tmRefresh();
+     }
+   }
+ 
+-  // Sync horizontal 30-min range slider seamlessly without breaking drag focus
+-  document.addEventListener('input', function(e){
+-    var sl = e.target.closest('[data-circ-slider]');
+-    if (sl) {
+-      applyCircSlot(sl.dataset.circSlider, +sl.value);
+-    }
+-  });
+-  document.addEventListener('change', function(e){
+-    var sl = e.target.closest('[data-circ-slider]');
+-    if (sl) {
+-      applyCircSlot(sl.dataset.circSlider, +sl.value);
+-      tmRefresh();
+-    }
+-  });
+-
+   if (typeof window !== 'undefined' && window.PointerEvent) {
+     document.addEventListener('pointerdown', function(e){
+-      var dial = e.target.closest('[data-circ-dial]');
+-      if (dial) {
+-        e.preventDefault();
+-        startDrag(e, dial);
+-      }
++      var dial = closestDial(e.target);
++      if (dial) { e.preventDefault(); startDrag(e, dial); }
+     }, { passive: false });
+-
+     document.addEventListener('pointermove', function(e){
+-      if (isDragging) {
+-        e.preventDefault();
+-        updateDialFromPointer(e);
+-      }
++      if (isDragging) { e.preventDefault(); updateDialFromPointer(e); }
+     }, { passive: false });
+-
+     document.addEventListener('pointerup', function(){ if (isDragging) stopDrag(); });
+     document.addEventListener('pointercancel', function(){ if (isDragging) stopDrag(); });
+   } else {
+     document.addEventListener('mousedown', function(e){
+-      var dial = e.target.closest('[data-circ-dial]');
+-      if (dial) {
+-        e.preventDefault();
+-        startDrag(e, dial);
+-      }
++      var dial = closestDial(e.target);
++      if (dial) { e.preventDefault(); startDrag(e, dial); }
+     });
+     document.addEventListener('mousemove', function(e){
+-      if (isDragging) {
+-        e.preventDefault();
+-        updateDialFromPointer(e);
+-      }
++      if (isDragging) { e.preventDefault(); updateDialFromPointer(e); }
+     });
+     document.addEventListener('mouseup', function(){ if (isDragging) stopDrag(); });
+ 
+     document.addEventListener('touchstart', function(e){
+-      var dial = e.target.closest('[data-circ-dial]');
+-      if (dial) {
+-        e.preventDefault();
+-        startDrag(e, dial);
+-      }
++      var dial = closestDial(e.target);
++      if (dial) { e.preventDefault(); startDrag(e, dial); }
+     }, { passive: false });
+     document.addEventListener('touchmove', function(e){
+-      if (isDragging) {
+-        e.preventDefault();
+-        updateDialFromPointer(e);
+-      }
++      if (isDragging) { e.preventDefault(); updateDialFromPointer(e); }
+     }, { passive: false });
+     document.addEventListener('touchend', function(){ if (isDragging) stopDrag(); });
++    document.addEventListener('touchcancel', function(){ if (isDragging) stopDrag(); });
+   }
+ })();
+ </script>

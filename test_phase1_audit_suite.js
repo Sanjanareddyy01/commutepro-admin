@@ -37,18 +37,22 @@ const sandbox = {
       };
     }
   },
-  PropertiesService: {
-    getScriptProperties: function () {
-      return {
-        getProperty: function (k) {
-          if (k === 'ADMIN_KEY') return 'TEST_ROTATED_ADMIN_KEY';
-          if (k === 'ROUTES_API_KEY') return 'test_key';
-          if (k === 'ROUTE_APPROVERS') return 'Teertha K., Prathima';
-          return null;
-        }
-      };
-    }
-  },
+  PropertiesService: (function () {
+    var store = {
+      ADMIN_KEY: 'TEST_ROTATED_ADMIN_KEY',
+      ROUTES_API_KEY: 'test_key',
+      ROUTE_APPROVERS: 'Teertha K., Prathima'
+    };
+    return {
+      getScriptProperties: function () {
+        return {
+          getProperty: function (k) { return (k in store) ? store[k] : null; },
+          setProperty: function (k, v) { store[k] = String(v); },
+          deleteProperty: function (k) { delete store[k]; }
+        };
+      }
+    };
+  })(),
   LockService: {
     getScriptLock: function () {
       return {
