@@ -2147,7 +2147,24 @@ var PLACE = {
   'Madhapur'         :[17.4486,78.3908], 'Kondapur'         :[17.4647,78.3639],
   'Financial District':[17.4162,78.3410],'Miyapur'          :[17.4966,78.3573]
 };
-function LL(n){ return PLACE[n] || OFFICE[n] && OFFICE[n].ll || [17.42,78.50]; }
+function LL(n){
+  if(typeof liveOn === 'function' && liveOn()) return null;
+  return PLACE[n] || OFFICE[n] && OFFICE[n].ll || [17.42,78.50];
+}
+function parsePinLL(pinStr){
+  if(pinStr === undefined || pinStr === null) return null;
+  var s = String(pinStr).trim();
+  if(!s) return null;
+  var raw = s.split(/\s*,\s*/);
+  if(raw.length !== 2) return null;
+  var a = raw[0].trim(), b = raw[1].trim();
+  if(!a || !b) return null;
+  var lat = Number(a), lng = Number(b);
+  if(!isFinite(lat) || !isFinite(lng)) return null;
+  if(lat === 0 && lng === 0) return null;
+  if(lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  return [lat, lng];
+}
 
 /* What to ASK Google for. Handing it a bare lat,lng makes it snap to whatever
    shop is nearest the pin — which is how a route through TCS Deccan Park came
@@ -2239,22 +2256,37 @@ var RATE = { 4:212, 3:260 };          /* the fallback, used only if no pair is p
    and that table is what the rider link reads the moment somebody registers. */
 function zoneOf(place){
   if(typeof ZONES==='undefined') return null;
+  if(typeof liveOn==='function' && liveOn()){
+    var ps=String(place||'').toLowerCase();
+    for(var i=0;i<ZONES.length;i++){
+      var zn=String(ZONES[i].nm||'').toLowerCase();
+      if(zn && ps.indexOf(zn)>=0) return ZONES[i];
+    }
+    return null;
+  }
   var ll=LL(place), best=null;
+  if(!ll) return null;
   ZONES.forEach(function(z){
+    if(z.lat==null||z.lng==null||z.km==null) return;
     var d=road(hav(ll,[z.lat,z.lng]));
     if(d<=z.km && (!best||d<best.d)) best={z:z,d:d};
   });
   if(best) return best.z;
   var near=null;
-  ZONES.forEach(function(z){ var d=road(hav(ll,[z.lat,z.lng]));
-    if(!near||d<near.d) near={z:z,d:d}; });
+  ZONES.forEach(function(z){
+    if(z.lat==null||z.lng==null) return;
+    var d=road(hav(ll,[z.lat,z.lng]));
+    if(!near||d<near.d) near={z:z,d:d};
+  });
   return near?near.z:null;
 }
 function zoneName(place){ var z=zoneOf(place); return z?z.nm:place; }
 function inZone(place){
   if(typeof ZONES==='undefined') return true;
+  if(typeof liveOn==='function' && liveOn()) return !!zoneOf(place);
   var ll=LL(place), ok=false;
-  ZONES.forEach(function(z){ if(road(hav(ll,[z.lat,z.lng]))<=z.km) ok=true; });
+  if(!ll) return false;
+  ZONES.forEach(function(z){ if(z.lat!=null&&z.lng!=null&&z.km!=null&&road(hav(ll,[z.lat,z.lng]))<=z.km) ok=true; });
   return ok;
 }
 /* The price for one rider for one ride, from the pricing grid for their zone pair. */
@@ -2297,9 +2329,13 @@ function grid(p){
   }
   p.riders.forEach(function(r){
     var row=g[r.seat-1]; if(!row) return;
-    var c=cus(r.cus); if(!c) return;
-    var leg=c.legs[p.leg]; if(!leg) return;
-    leg.days.forEach(function(d){ row.days[d].push(r.cus); });
+    var rDays = Array.isArray(r.days) && r.days.length ? r.days : null;
+    if(!rDays){
+      var c=cus(r.cus); if(!c) return;
+      var leg=c.legs[p.leg]; if(!leg) return;
+      rDays = leg.days || [];
+    }
+    rDays.forEach(function(d){ row.days[d].push(r.cus); });
   });
   g.forEach(function(row){
     DAYS.forEach(function(d){
@@ -2348,13 +2384,21 @@ function gapDays(g){
 /* ---- the two ends of a pool. r.stop is the rider's home-side stop;
        their office building is the other end. ---- */
 function endsOf(p){
-  var homes={}, offs={};
+  var homes={}, offs={}, isLive = (typeof liveOn==='function' && liveOn());
   p.riders.forEach(function(r){
     var c=cus(r.cus); if(!c) return;
-    if(homes[r.stop]) homes[r.stop].who.push(r.cus);
-    else homes[r.stop]={nm:r.stop,ll:LL(r.stop),t:r.t,who:[r.cus],kind:'home'};
-    if(offs[c.office]) offs[c.office].who.push(r.cus);
-    else offs[c.office]={nm:c.office,ll:LL(c.office),who:[r.cus],kind:'office'};
+    var hStop = r.stop || c.home || c.id;
+    var oStop = c.office || p.venue || 'Office';
+    var hLL = c.homePin || (isLive ? null : LL(hStop));
+    var oLL = c.officePin || (isLive ? null : LL(oStop));
+    if(hLL){
+      if(homes[hStop]) homes[hStop].who.push(r.cus);
+      else homes[hStop]={nm:hStop,ll:hLL,t:r.t,who:[r.cus],kind:'home'};
+    }
+    if(oLL){
+      if(offs[oStop]) offs[oStop].who.push(r.cus);
+      else offs[oStop]={nm:oStop,ll:oLL,who:[r.cus],kind:'office'};
+    }
   });
   return { homes:Object.keys(homes).map(function(k){return homes[k];}),
            offices:Object.keys(offs).map(function(k){return offs[k];}) };
@@ -2477,9 +2521,93 @@ function fmtClock(n){
 }
 function stopsOf(p){ return pathOfPool(p); }
 
-/* ---- scoring. Gates first; a pool that fails a gate gets no score at all. ---- */
+/* ---- scoring. Gates first; a pool that fails a gate gets no score at all (demo mode).
+   In live mode, liveEvalPool reads the server's score/parts/tier/reasons. ---- */
 var W={dist:50,cover:30,round:20};
+function liveEvalPool(p){
+  var g=grid(p);
+  var e=endsOf(p), path=pathOfPool(p);
+  var pick = p.leg==='login' ? e.homes   : e.offices;
+  var drop = p.leg==='login' ? e.offices : e.homes;
+  var se = p.serverEval || null;
+  var w = (se && se.weights) ? se.weights : { locations:40, days:30, timings:30 };
+  var reasons = (se && Array.isArray(se.reasons)) ? se.reasons.slice() : [];
+  var missingPin = !!(se && se.missingPin);
+  var parts = (se && se.parts) ? { locations:Number(se.parts.locations)||0, days:Number(se.parts.days)||0, timings:Number(se.parts.timings)||0 } : { locations:0, days:0, timings:0 };
+  var score = (se && typeof se.score==='number') ? se.score : (parts.locations + parts.days + parts.timings);
+  var members = (se && Array.isArray(se.members) && se.members.length) ? se.members : (p.riders || []);
+
+  if(!se){
+    if(!p.riders.length) reasons.push('Nobody in it yet.');
+    var missWho=[];
+    p.riders.forEach(function(r){
+      var c=cus(r.cus);
+      if(!c || !c.homePin || !c.officePin){
+        missingPin=true;
+        missWho.push(c?c.nm:r.cus);
+      }
+    });
+    if(missingPin) reasons.push('Missing Home or Office pin for ' + missWho.join(', '));
+  }
+
+  var settleRows=[], oneWay=0, settled=0;
+  members.forEach(function(m){
+    var ref = m.ref || m.cus;
+    var c = cus(ref);
+    var tier = m.tier || (c && c.tier) || 'two-way';
+    if(tier==='oneway'){ oneWay++; } else { settled++; }
+    var mParts = m.parts || null;
+    var mScore = (typeof m.score==='number') ? m.score : null;
+    var whyTxt = Array.isArray(m.why) && m.why.length ? m.why.join(' · ') : (tier==='oneway' ? 'one way only' : 'two-way');
+    settleRows.push({
+      cus: ref,
+      tier: tier,
+      score: mScore,
+      parts: mParts,
+      why: m.why || [],
+      settle: tier==='oneway' ? 1 : 0.5,
+      short: whyTxt,
+      other: ''
+    });
+  });
+
+  var km = (se && typeof se.km==='number') ? se.km : (path.length ? pathKm(path) : 0);
+  var min = (se && typeof se.min==='number') ? se.min : (km ? Math.round(km/LIM.kmh*60) : 0);
+  var feasible = se ? (!!se.feasible && !missingPin) : (reasons.length===0);
+
+  return {
+    isServer: true,
+    grid: g,
+    ends: e,
+    path: path,
+    stops: path,
+    pickStops: pick,
+    dropStops: drop,
+    km: km,
+    min: min,
+    homeSpread: (se && se.homeSpread!=null) ? se.homeSpread : (e.homes.length ? spread(e.homes) : null),
+    officeSpread: (se && se.officeSpread!=null) ? se.officeSpread : (e.offices.length ? spread(e.offices) : null),
+    pickSpread: null,
+    dropSpread: null,
+    extra: (se && typeof se.extra==='number') ? se.extra : 0,
+    extraWho: (se && se.extraWho) ? se.extraWho : '',
+    reasons: reasons,
+    missingPin: missingPin,
+    feasible: feasible,
+    score: score,
+    parts: parts,
+    criteria: (se && se.criteria) ? se.criteria : null,
+    weights: w,
+    settleRows: settleRows,
+    oneWay: oneWay,
+    settled: settled,
+    settleAvg: settleRows.length ? (oneWay / settleRows.length) : 0,
+    chain: 0,
+    areas: []
+  };
+}
 function evalPool(p){
+  if(typeof liveOn==='function' && liveOn()) return liveEvalPool(p);
   var out={reasons:[],feasible:false,score:0,parts:{}};
   var g=grid(p);
   out.grid=g;
@@ -3116,7 +3244,10 @@ function altSlots(cId,leg){
 var CABS = [];
 function cab(id){ for(var i=0;i<CABS.length;i++) if(CABS[i].id===id) return CABS[i]; return null; }
 function payCount(c,st){ return c.pay.filter(function(x){return x.st===st;}).length; }
-function allPaid(c){ return c.pay.length>0 && payCount(c,'verified')===c.pay.length; }
+function allPaid(c){
+  var active = (c && Array.isArray(c.pay)) ? c.pay.filter(function(x){ return x && x.st!=='vacant' && String(x.cus||'').trim()!==''; }) : [];
+  return active.length > 0 && active.every(function(x){ return x.st==='verified'; });
+}
 
 /* ---- refunds ---- */
 
@@ -3348,8 +3479,8 @@ var NOW = '';
 var TRIPS = [];
 function trip(id){ return TRIPS.filter(function(t){return t.id===id;})[0]; }
 /* a rider's own two stops on this trip */
-function pickStop(t,cId){ return t.stops.filter(function(x){return x.who===cId&&x.kind==='pick';})[0]||null; }
-function dropStop(t,cId){ return t.stops.filter(function(x){return x.who===cId&&x.kind==='drop';})[0]||null; }
+function pickStop(t,cId){ return (t&&t.stops?t.stops:[]).filter(function(x){return x.who===cId&&x.kind==='pick';})[0]||null; }
+function dropStop(t,cId){ return (t&&t.stops?t.stops:[]).filter(function(x){return x.who===cId&&x.kind==='drop';})[0]||null; }
 /* the codes for today, from the same derivation Allotment uses */
 function todayCodes(t,cId){
   var c=cab(t.cab); if(!c) return {in:'',off:''};
@@ -3357,7 +3488,7 @@ function todayCodes(t,cId){
   return {in:otp(c.id,cId,d,'in',otpVer(c.id)), off:otp(c.id,cId,d,'off',otpVer(c.id))};
 }
 function tripOnTime(t){
-  if(!t.started) return null;
+  if(!t||!t.started||!t.stops) return null;
   var first=t.stops.filter(function(x){return x.kind==='pick';})[0];
   if(!first||!first.due||!first.arr) return null;
   return minsOf(first.arr)<=minsOf(first.due)+2;
@@ -3667,6 +3798,7 @@ function areasIn(cityName){
     for(var i=0;i<ZONES.length;i++)for(var j=i+1;j<ZONES.length;j++){
       var a=ZONES[i],b=ZONES[j];
       if(a.ty!==b.ty) continue;
+      if(a.lat==null||a.lng==null||b.lat==null||b.lng==null||a.km==null||b.km==null) continue;
       var d=zkm(a,b);
       if(d < (+a.km)+(+b.km)) out.push({a:a.nm,b:b.nm,d:d,gap:((+a.km)+(+b.km)-d)});
     }
@@ -3693,9 +3825,9 @@ function areasIn(cityName){
       ZONES.forEach(function(z,i){
         if(z.ty!==ty) return;
         h+='<tr><td><input value="'+esc(z.nm)+'" data-zn="'+i+'.nm" aria-label="Zone name"></td>'+
-          '<td><input class="num" value="'+z.lat+'" data-zn="'+i+'.lat" aria-label="Latitude"></td>'+
-          '<td><input class="num" value="'+z.lng+'" data-zn="'+i+'.lng" aria-label="Longitude"></td>'+
-          '<td><input class="num" value="'+z.km+'" data-zn="'+i+'.km" aria-label="Radius"></td>'+
+          '<td><input class="num" value="'+(z.lat!=null?z.lat:'')+'" data-zn="'+i+'.lat" aria-label="Latitude"></td>'+
+          '<td><input class="num" value="'+(z.lng!=null?z.lng:'')+'" data-zn="'+i+'.lng" aria-label="Longitude"></td>'+
+          '<td><input class="num" value="'+(z.km!=null?z.km:'')+'" data-zn="'+i+'.km" aria-label="Radius"></td>'+
           '<td style="width:34px"><button class="xb" data-rmzone="'+i+'" aria-label="Remove zone">×</button></td></tr>';
       });
       h+='</tbody></table></div><button class="addb" data-addzone="'+ty+'">'+(ty==='Home'?'+ Add a pickup zone':'+ Add an office zone')+'</button>';
@@ -3744,7 +3876,7 @@ function areasIn(cityName){
       'zones themselves, so there is one list and not two that can drift apart.</p>'+
       '<div class="fld"><label>Areas a rider can be in</label><div class="optlist">'+
       ZONES.filter(function(z){return z.nm;}).map(function(z){
-        return '<span>'+esc(z.nm)+' \u00B7 '+z.km+' km</span>';}).join('')+'</div>'+
+        return '<span>'+esc(z.nm)+(z.km!=null?' \u00B7 '+z.km+' km':'')+'</span>';}).join('')+'</div>'+
       '<div class="hint">'+zoneList('Home').length+' pickup and '+zoneList('Office').length+
       ' office zones. Add or rename them in Zones and radius.</div></div>';
     Object.keys(CFG.choices).forEach(function(k){
@@ -4054,7 +4186,13 @@ function SCRpool(){
     '<button class="clr" data-pclr="1">Clear</button></div>';
 
   var shown=all.filter(function(x){ return poolMatch(x.p); });
-  if(!shown.length) h+='<div class="empty"><b>Nothing matches</b>Clear the filters to see the rest.</div>';
+  if(!shown.length){
+    if(!all.length && typeof liveOn==='function' && liveOn()){
+      h+=livePoolEmptyState();
+    } else {
+      h+='<div class="empty"><b>Nothing matches</b>Clear the filters to see the rest.</div>';
+    }
+  }
   shown.forEach(function(x){ h+=poolCard(x.p,x.e); });
 
   return shell(h, head('pool','Pooling',
@@ -4088,8 +4226,8 @@ function poolCard(p,e){
       (e.feasible?'<span><b>'+e.km.toFixed(1)+'</b> km</span><span>~<b>'+e.min+'</b> min</span>':'')+
       '<span>'+money(perDay(p.seater))+'/day per rider</span>'+
     '</div></div><div class="pcright">'+
-      (e.feasible?'<span class="score '+band(e.score)+'">'+e.score+'/100</span>'
-                 :'<span class="score none">no score</span>')+
+      (e.missingPin ? '<span class="score none" title="'+esc((e.reasons||[]).join('; '))+'">no score</span>'
+                    : '<span class="score '+(e.feasible?band(e.score):'b')+'">'+e.score+'/100</span>')+
       '<button class="chev">'+ic('chev')+'</button>'+
     '</div></div>';
   if(!open) return h+'</div>';
@@ -4312,7 +4450,8 @@ function mapTab(p,e){
 /* ---- the route, drawn to scale. No tiles, no key, nothing to load. ---- */
 function routeSvg(p,e){
   var st=e.stops||stopsOf(p), venue=LL(p.venue);
-  var path=e.path||pathOf(st,venue,p.leg);
+  var path=e.path||[];
+  if(!path.length) return '<div class="empty"><b>Nothing to draw</b>Missing GPS pins for this route.</div>';
   var W=760,H=250,PAD=52;
   var lats=path.map(function(x){return x.ll[0];}), lngs=path.map(function(x){return x.ll[1];});
   var la0=Math.min.apply(null,lats), la1=Math.max.apply(null,lats);
@@ -4370,17 +4509,46 @@ function scoreTab(p,e){
     warn='<div class="why bad">'+ic('warn')+'<div><b>This pool breaks '+e.reasons.length+' of our '+
       'limits, so it cannot be sent to New Cabs without an override.</b>'+
       '<ul>'+e.reasons.map(function(r){return '<li>'+esc(r)+'</li>';}).join('')+'</ul>'+
-      'It is still scored, below, because a cab half a kilometre over the home limit and a cab that '+
-      'is simply nonsense are not the same problem and you have to be able to tell them apart. Treat '+
-      'the number as a diagnosis, not as permission.</div></div>';
+      (e.missingPin ? 'A pin is missing or unreadable, so Locations scores 0 and the pool pill reads no score.'
+                    : 'It is still scored, below, because a cab half a kilometre over the home limit and a cab that '+
+                      'is simply nonsense are not the same problem and you have to be able to tell them apart. Treat '+
+                      'the number as a diagnosis, not as permission.')+'</div></div>';
   }
   if(!p.riders.length) return warn||'<div class="empty"><b>Nobody in it yet</b>There is nothing to score.</div>';
   var h=warn+'<div style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap">'+
-    '<span style="font-family:var(--d);font-size:32px;font-weight:800;letter-spacing:-.04em">'+e.score+'</span>'+
-    '<span style="color:var(--ink-3);font-size:13px">out of 100</span>'+
-    '<span class="score '+(e.feasible?band(e.score):'none')+'" style="margin-left:auto">'+
-      (!e.feasible?'Over a limit':e.score>=85?'Good match':e.score>=70?'Workable':'Weak')+
+    '<span style="font-family:var(--d);font-size:32px;font-weight:800;letter-spacing:-.04em">'+(e.missingPin?'—':e.score)+'</span>'+
+    '<span style="color:var(--ink-3);font-size:13px">'+(e.missingPin?'no score (missing pin)':'out of 100')+'</span>'+
+    '<span class="score '+(e.missingPin?'none':e.feasible?band(e.score):'b')+'" style="margin-left:auto">'+
+      (e.missingPin?'no score':!e.feasible?'Over a limit':e.score>=85?'Good match':e.score>=70?'Workable':'Weak')+
       '</span></div><div class="sbrk">';
+  if(e.isServer){
+    var w=e.weights||{locations:40,days:30,timings:30};
+    h+=sb('Locations', e.missingPin ? 'missing Home or Office pin' : ('corridor proximity & +'+(e.extra||0)+' min detour'), e.parts.locations||0, w.locations);
+    h+=sb('Days', e.grid.filled+' of '+e.grid.cells+' seat-days filled', e.parts.days||0, w.days);
+    h+=sb('Timings', 'match against '+p.at+' pool time', e.parts.timings||0, w.timings);
+    h+='</div>';
+    if(e.settleRows && e.settleRows.length){
+      h+='<div class="sechd">How each rider earns their share</div>'+
+        '<div class="scroll"><table class="t"><thead><tr><th>Rider</th><th>Priority tier</th>'+
+        '<th>Details</th><th>Score</th></tr></thead><tbody>';
+      e.settleRows.forEach(function(x){
+        var c=cus(x.cus);
+        var tierLbl = x.tier==='oneway' ? 'oneway' : 'two-way';
+        h+='<tr><td><span class="nm">'+esc(c?c.nm:x.cus)+'</span></td>'+
+          '<td><span class="tag '+(x.tier==='oneway'?'ok':'warn')+' dot">'+tierLbl+'</span></td>'+
+          '<td><span class="id">'+esc(x.short||'')+'</span></td>'+
+          '<td class="mono"><b>'+(x.score!=null?x.score+'/100':'—')+'</b>'+
+          (x.parts?'<br><span class="id">L:'+x.parts.locations+' D:'+x.parts.days+' T:'+x.parts.timings+'</span>':'')+'</td></tr>';
+      });
+      h+='</tbody></table></div>';
+    }
+    h+='<div style="margin-top:12px;font-size:12.5px;color:var(--ink-2)">'+
+      'Worst door-to-door detour: <b>'+(e.extra||0)+' min</b>'+(e.extraWho?' for '+esc(e.extraWho):'')+
+      ' · homes <b>'+(e.homeSpread!=null?e.homeSpread.toFixed(1):'—')+' km</b> apart (limit '+LIM.home+')'+
+      ' · offices <b>'+(e.officeSpread!=null?e.officeSpread.toFixed(1):'—')+' km</b> apart (limit '+LIM.office+')'+
+      ' · detour limit '+LIM.extraMin+' min.</div>';
+    return h;
+  }
   h+=sb('Distance','adds '+Math.round((e.factor-1)*100)+'% to the longest single journey in it',
         e.parts.dist, W.dist);
   h+=sb('Week coverage',e.grid.filled+' of '+e.grid.cells+' seat-days filled', e.parts.cover, W.cover);
@@ -4522,7 +4690,7 @@ function cabCard(c){
     '<div class="pcfacts"><span>'+c.seater+'-seater</span><span>'+money(c.price)+' per rider</span>'+
       '<span>handed over '+esc(c.handed)+'</span></div></div>'+
     '<div class="pcright"><span class="fill'+(ok?' done':'')+'"><i style="width:'+
-      Math.round(done/c.pay.length*100)+'%"></i></span>'+
+      (c.pay.length?Math.round(done/c.pay.length*100):0)+'%"></i></span>'+
       '<button class="chev">'+ic('chev')+'</button></div></div>';
   if(!open) return h+'</div>';
 
@@ -4542,32 +4710,39 @@ function cabCard(c){
            : (tInfo && tInfo.isUrgent) ? '<span class="tag warn dot">Not paid yet · In timer</span>'
            : (tInfo) ? '<span class="tag">Not paid yet · In timer</span>'
            : '<span class="tag">Not paid yet</span>';
-    var act = x.st==='pending' ? '<button class="bt sm pri" data-verify="'+c.id+'|'+x.cus+'">Check it</button>'
+    var act = x.st==='vacant'  ? ''
+            : x.st==='pending' ? '<button class="bt sm pri" data-verify="'+c.id+'|'+x.cus+'">Check it</button>'
             : x.st==='nomatch' ? '<button class="bt sm gh" data-wa="'+c.id+'|'+x.cus+'">'+ic('wa')+'Chase the UTR</button>'
             : x.st==='none'    ? ''
             : '<button class="bt sm" data-verify="'+c.id+'|'+x.cus+'">View</button>';
     /* the payment message: written here, because here is where money is asked for */
-    act = '<button class="bt sm wa" data-paywa="'+c.id+'|'+x.cus+
-          ((!x.nt||x.nt==='none')?'|link':'')+'">'+ic('wa')+
-          (x.st==='verified' ? 'Confirm it'
-           : (!x.nt||x.nt==='none') ? 'Send the booking link' : 'Remind them')+
-          '</button>' + (act?' '+act:'');
-    var dn=cu&&cu.legs[c.leg]?cu.legs[c.leg].days.length:0;
-    h+='<tr'+(x.st==='nomatch'?' class="hot"':'')+(S.focusCus===x.cus?' id="focusrow" class="hot"':'')+'>'+
-      '<td><button class="lk" data-person="'+x.cus+'">'+esc(cu?cu.nm:x.cus)+'</button>'+
-      '<br><span class="id">'+x.cus+'</span></td>'+
-      '<td>'+(x.nt==='sent'||x.nt==='opened'
-        ? '<span class="tag ok dot">Told</span>'+(x.ntAt?'<br><span class="id">'+esc(x.ntAt)+'</span>':'')
-        : '<span class="tag red dot">Not told</span>')+'</td>'+
+    if(x.st!=='vacant' && String(x.cus||'').trim()!==''){
+      act = '<button class="bt sm wa" data-paywa="'+c.id+'|'+x.cus+
+            ((!x.nt||x.nt==='none')?'|link':'')+'">'+ic('wa')+
+            (x.st==='verified' ? 'Confirm it'
+             : (!x.nt||x.nt==='none') ? 'Send the booking link' : 'Remind them')+
+            '</button>' + (act?' '+act:'');
+    }
+    var rDays = (Array.isArray(x.days) && x.days.length) ? x.days : (cu&&cu.legs[c.leg]?cu.legs[c.leg].days:[]);
+    var dn=rDays.length;
+    var rFee = cu ? weekFor(cu,c.leg,c.seater) : (dn * perDay(c.seater));
+    var isVac = x.st==='vacant' || !String(x.cus||'').trim();
+    h+='<tr'+(x.st==='nomatch'?' class="hot"':'')+(S.focusCus&&S.focusCus===x.cus?' id="focusrow" class="hot"':'')+'>'+
+      '<td>'+(isVac ? '<span class="id">Empty seat</span>'
+        : '<button class="lk" data-person="'+x.cus+'">'+esc(cu?cu.nm:(x.holder||x.cus))+'</button>'+
+          '<br><span class="id">'+x.cus+(x.time?' · '+esc(x.time):'')+'</span>')+'</td>'+
+      '<td>'+(isVac ? '<span class="id">—</span>'
+        : (x.nt==='sent'||x.nt==='opened'
+          ? '<span class="tag ok dot">Told</span>'+(x.ntAt?'<br><span class="id">'+esc(x.ntAt)+'</span>':'')
+          : '<span class="tag red dot">Not told</span>'))+'</td>'+
       '<td>'+(x.seat?esc(x.seat):'<span class="id">not picked</span>')+'</td>'+
-      '<td>'+dn+' day'+(dn===1?'':'s')+'</td>'+
-      '<td class="mono">'+money(cu?weekFor(cu,c.leg,c.seater):0)+
-        '<br><span class="id">'+dn+' × '+money(perDay(c.seater))+'</span></td>'+
+      '<td>'+(isVac ? '<span class="id">—</span>' : (dn+' day'+(dn===1?'':'s')+(rDays.length?'<br><span class="id">'+esc(rDays.join(', '))+'</span>':'')))+'</td>'+
+      '<td class="mono">'+(isVac ? '—' : (money(rFee)+'<br><span class="id">'+dn+' × '+money(perDay(c.seater))+'</span>'))+'</td>'+
       '<td>'+(x.utr?'<span class="utr">'+esc(x.utr)+'</span><br><span class="id">'+esc(x.at)+'</span>':'<span class="id">—</span>')+'</td>'+
       '<td>'+st+(x.by?'<br><span class="id">by '+esc(x.by)+'</span>':'')+'</td>'+
       '<td>'+act+
-        (p?' <button class="bt sm danger" data-solo="'+p.id+'|'+x.cus+'">Take out</button>':'')+
-        ' <button class="lk sm" data-topay="'+x.cus+'">payments →</button></td></tr>';
+        (!isVac && p?' <button class="bt sm danger" data-solo="'+p.id+'|'+x.cus+'">Take out</button>':'')+
+        (!isVac?' <button class="lk sm" data-topay="'+x.cus+'">payments →</button>':'')+'</td></tr>';
   });
   h+='</tbody></table></div>';
 
@@ -5095,7 +5270,7 @@ function tripRow(t){
 
 /* --------------- the whole cab, on its own page --------------- */
 function rideDetail(t){
-  var c=cab(t.cab), crew=crewOf(sched(t.cab)), k=t.track, st=stale(t);
+  var c=cab(t.cab), crew=crewOf(sched(t.cab)), k=t.track||{url:'',where:'',at:'',ageMin:0,kmh:0,next:'',eta:'',done:0,left:0}, st=stale(t);
   var ot=tripOnTime(t);
   var sos=sosFor(t.id);
   var h='<button class="backlink" data-trip="">'+ic('chev')+'Back to Ride Day</button>';
@@ -5239,8 +5414,9 @@ function hcell(i,l,v,sub){
     (sub?'<small>'+sub+'</small>':'')+'</div></div>';
 }
 function progressList(t){
+  var stops=(t&&t.stops)||[];
   var h='<div class="prog">';
-  t.stops.forEach(function(x,i){
+  stops.forEach(function(x,i){
     var cu=cus(x.who), w=waitAt(x), doneS=!!x.left, nowS=!!x.arr&&!x.left;
     h+='<div class="pstep'+(doneS?' done':nowS?' now':'')+'">'+
       '<span class="pn">'+(i+1)+'</span>'+
@@ -5251,7 +5427,7 @@ function progressList(t){
         (w!=null?'<span class="'+(w>5?'bad':'id')+'">waited '+w+' min</span>':'')+
       '</div></div>';
   });
-  if(!t.stops.length) h+='<div class="id">Nothing yet.</div>';
+  if(!stops.length) h+='<div class="id">Nothing yet.</div>';
   return h+'</div>';
 }
 function seatGrid(t,c){
@@ -5441,7 +5617,7 @@ function SCRrides(){
       h+='<div class="card" style="margin-top:12px"><div class="cardp">'+
         '<div class="pcttl"><b style="font-family:var(--d);font-size:17px">'+esc(c.nm)+'</b>'+
         '<span class="id">'+c.id+'</span>'+
-        c.tags.map(function(t){return '<span class="tag">'+esc(t)+'</span>';}).join('')+'</div>'+
+        (c.tags||[]).map(function(t){return '<span class="tag">'+esc(t)+'</span>';}).join('')+'</div>'+
         '<div class="legs">';
       ['login','logout'].forEach(function(k){
         var l=c.legs[k], p=l&&l.pool?pool(l.pool):null;
@@ -5493,8 +5669,8 @@ function usrDetail(c){
     '<dt>Phone</dt><dd class="mono">'+esc(c.ph)+'</dd>'+
     '<dt>Home</dt><dd>'+esc(c.home)+'</dd>'+
     '<dt>Office</dt><dd>'+esc(c.office)+'</dd>'+
-    '<dt>With us since</dt><dd>'+esc(c.since)+'</dd>'+
-    '<dt>Tags</dt><dd>'+c.tags.map(function(x){return '<span class="tag">'+esc(x)+'</span>';}).join(' ')+'</dd>'+
+    '<dt>With us since</dt><dd>'+esc(c.since||'—')+'</dd>'+
+    '<dt>Tags</dt><dd>'+(c.tags||[]).map(function(x){return '<span class="tag">'+esc(x)+'</span>';}).join(' ')+'</dd>'+
     '<dt>Rating</dt><dd>'+(c.rating?c.rating+' <span class="id">from punctuality, editable</span>'
       :'<span class="id">no rides yet</span>')+'</dd></dl></div>'+
    '<div><div class="sechd">Emergency contact</div>'+
@@ -6269,8 +6445,7 @@ function regCard(r){
     '<div><div class="sechd">What they typed</div><dl class="lv">'+
       '<dt>Name</dt><dd>'+esc(r.nm)+'</dd>'+
       '<dt>Phone</dt><dd class="mono">'+esc(r.ph)+'</dd>'+
-      '<dt>Pickup</dt><dd>'+esc(r.home)+'<br><span class="id mono">'+LL(r.home)[0].toFixed(4)+', '+
-        LL(r.home)[1].toFixed(4)+'</span></dd>'+
+      '<dt>Pickup</dt><dd>'+esc(r.home)+'<br><span class="id mono">'+(function(){var lp=(c&&c.homePin)||LL(r.home);return lp?lp[0].toFixed(4)+', '+lp[1].toFixed(4):'no pin';})()+'</span></dd>'+
       '<dt>Office</dt><dd>'+esc(r.office)+'</dd>'+
       '<dt>Product</dt><dd>'+r.seater+'-seater</dd>'+
       '<dt>Registered</dt><dd>'+esc(r.at)+'</dd>'+
@@ -7233,7 +7408,7 @@ document.addEventListener('click',function(ev){
     '[data-rmzone],[data-toggle],[data-chtab],[data-candall],[data-swapgo],[data-reco],[data-mtspan],'+
     '[data-rmrider],[data-undo],[data-gopool],[data-showlink],[data-fakereply],[data-clearoffer],'+
     '[data-cflimit],[data-cffree],[data-cfclr],[data-opencab],[data-wapeek],[data-jump],[data-regsub],[data-regtog],[data-regplace],'+
-    '[data-regwait],[data-gocus],[data-sosdone],[data-sosnew],[data-gmapone],[data-gmapstrip],[data-callnum],[data-clrplaced],[data-msgtpl],[data-msgfill],[data-msgreset],[data-msgnew]');
+    '[data-regwait],[data-regpool],[data-gocus],[data-sosdone],[data-sosnew],[data-gmapone],[data-gmapstrip],[data-callnum],[data-clrplaced],[data-msgtpl],[data-msgfill],[data-msgreset],[data-msgnew],[data-refdone],[data-remind]');
   if(!t) return;
   var d=t.dataset;
 
@@ -7381,6 +7556,20 @@ document.addEventListener('click',function(ev){
   if(d.regtog){ S.regOpen=S.regOpen===d.regtog?'':d.regtog; paint(); return; }
   if(d.regplace){
     var rg=reg(d.regplace); if(!rg) return;
+    if(liveOn()){
+      if(rg.st==='waitlist'){
+        t.disabled=true;
+        sheetGet('setWaitlist', { ref: rg.id, status: 'filling' }).then(function(r){
+          if(r && r.ok) say('<b>Sent to pooling.</b>');
+          else say('<b>Could not move to pooling:</b> '+esc((r&&r.error)||'Rejected'));
+          return pullSheet(true);
+        }).catch(function(){ t.disabled=false; say('Could not reach the spreadsheet.'); paint(); });
+        return;
+      }
+      S.nav='pool'; S.poolFill='all'; S.poolQ='';
+      say('<b>Opened Pooling</b> for '+esc(rg.nm)+'. Check the server pooling plan below.');
+      paint(); return;
+    }
     snapshot('placing '+rg.nm.split(' ')[0]);
     var cu=rg.cus?cus(rg.cus):null;
     if(!cu){ say('This registration has no customer record yet \u2014 in the real panel one is created here.');
@@ -7591,7 +7780,7 @@ document.addEventListener('click',function(ev){
   if(d.person){ S.nav='cabs'; S.cabSub='pay'; S.payQ=d.person; S.payFilter='all'; paint(); return; }
   /* an intern sent the wrong pool over, or the pool is not good enough */
   if(d.unhand){
-    var uc=cab(d.unhand), up=pool(uc.pool);
+    var uc=cab(d.unhand), up=uc?pool(uc.pool):null;
     var paid=payCount(uc,'verified')+payCount(uc,'pending');
     /* money in our hands closes this door. The way back is a dismissal with refunds. */
     if(paid && up){
@@ -7599,6 +7788,19 @@ document.addEventListener('click',function(ev){
       say('<b>'+paid+' rider'+(paid>1?'s have':' has')+' paid on '+uc.id+'.</b> '+
           'It cannot be sent back quietly — dismiss it and repay them, one record at a time.');
       paint(); return;
+    }
+    if(liveOn() && uc){
+      t.disabled=true;
+      sheetGet('dismissCab', { cabId: uc.id, by: whoAmI() }).then(function(r){
+        if(r && r.ok){
+          say('<b>'+esc(uc.id)+' dismissed.</b> Riders returned to pooling.');
+          S.confirmUnhand=''; S.nav='pool';
+        } else {
+          say('<b>Could not dismiss '+esc(uc.id)+':</b> '+esc((r&&r.error)||'Rejected'));
+        }
+        return pullSheet(true);
+      }).catch(function(){ t.disabled=false; say('Could not reach the spreadsheet.'); paint(); });
+      return;
     }
     CABS=CABS.filter(function(z){ return z.id!==uc.id; });
     if(up) up.state='open';
@@ -8025,8 +8227,11 @@ function finishDismiss(p){
     (c?c.id+' removed. ':'')+'The record is kept under Dismissed cabs.','warn');
   if(typeof liveOn === 'function' && liveOn() && typeof sheetGet === 'function'){
     sheetGet('dismissCab', { cabId: c ? c.id : p.id, by: whoAmI() })
-      .then(function(){ if(typeof pullSheet === 'function') pullSheet(true); })
-      .catch(function(){});
+      .then(function(r){
+        if(r && !r.ok) say('<b>Sheet did not dismiss cab:</b> ' + esc(r.error || 'Rejected'));
+        if(typeof pullSheet === 'function') pullSheet(true);
+      })
+      .catch(function(){ say('Could not reach the spreadsheet.'); paint(); });
   }
   return true;
 }
@@ -8246,9 +8451,10 @@ S.flow     = null;        /* the add / swap / dismiss flow */
 
 /* ---- the route, drawn to scale, with an optional ghost of the old one ---- */
 function routeArt(o){
-  var path=o.path, ghost=o.ghost, W=o.W||560, H=o.H||400, PAD=o.PAD||62, uid=o.uid||'r';
+  var path=o.path||[], ghost=o.ghost, W=o.W||560, H=o.H||400, PAD=o.PAD||62, uid=o.uid||'r';
   var labels=o.labels!==false;
   var all=path.concat(ghost||[]);
+  if(!all.length) return '<div class="empty"><b>Nothing to draw</b>Missing GPS pins for this route.</div>';
   var lats=all.map(function(x){return x.ll[0];}), lngs=all.map(function(x){return x.ll[1];});
   var la0=Math.min.apply(null,lats), la1=Math.max.apply(null,lats);
   var lo0=Math.min.apply(null,lngs), lo1=Math.max.apply(null,lngs);
@@ -8431,7 +8637,13 @@ SCRpool = function(){
     if(S.poolSort==='login' && a.p.leg!==b.p.leg) return a.p.leg==='login'?-1:1;
     return (b.e.feasible?b.e.score:-1)-(a.e.feasible?a.e.score:-1);
   });
-  if(!shown.length) h+='<div class="empty"><b>Nothing matches</b>Clear the filters to see the rest.</div>';
+  if(!shown.length){
+    if(!all.length && typeof liveOn==='function' && liveOn()){
+      h+=livePoolEmptyState();
+    } else {
+      h+='<div class="empty"><b>Nothing matches</b>Clear the filters to see the rest.</div>';
+    }
+  }
   var CAP=25;
   shown.slice(0,CAP).forEach(function(x){ h+=poolCard2(x.p,x.e,x.st); });
   if(shown.length>CAP)
@@ -8450,6 +8662,26 @@ SCRpool = function(){
     'are matched separately — and it is full only when every seat is taken on every weekday.',
     '<button class="bt gh" data-nav="help">'+ic('info')+'How it works</button>'));
 };
+function livePoolEmptyState(){
+  var d = (typeof LIVE !== 'undefined' && LIVE.data) ? LIVE.data : {};
+  var routes = Array.isArray(d.routes) ? d.routes : [];
+  var approved = routes.filter(function(r){ return String(r['Status']||'').trim().toLowerCase()==='approved'; });
+  if(!approved.length){
+    return '<div class="empty"><b>No approved routes yet</b>Approve at least one route in the Routes sheet before riders can be pooled.</div>';
+  }
+  var leads = Array.isArray(d.leads) ? d.leads : [];
+  var filling = leads.filter(function(l){ return String(l['Status']||'').trim().toLowerCase()==='filling'; });
+  if(!filling.length){
+    return '<div class="empty"><b>No riders in "filling" status</b>Move eligible riders to "filling" status so they enter pooling.</div>';
+  }
+  var ex = (S.srv && S.srv.plan && Array.isArray(S.srv.plan.excluded)) ? S.srv.plan.excluded : [];
+  if(ex.length){
+    var why={}; ex.forEach(function(e){ var k=e.reason||'excluded'; why[k]=(why[k]||0)+1; });
+    var summary = Object.keys(why).map(function(k){ return esc(k.replace(/_/g,' '))+' ('+why[k]+')'; }).join(', ');
+    return '<div class="empty"><b>No pools could be formed</b>Waiting riders were excluded: '+summary+'.</div>';
+  }
+  return '<div class="empty"><b>No pools formed yet</b>Check route zones, rider pins, or click Refresh on the Server pooling plan above.</div>';
+}
 function tile(k,icon,num,lbl,sub){
   return '<button class="tl'+(k&&S.poolFill===k?' on':'')+' t-'+icon+'"'+(k?' data-pfill="'+k+'"':'')+'>'+
     '<span class="tlic">'+ic(icon)+'</span>'+
@@ -8498,7 +8730,9 @@ function poolCard2(p,e,st){
         '<span class="ridchip'+(g.full?' ok':'')+'">'+p.riders.length+'/'+p.seater+' riders</span>'+
         (st.k==='part'?'<span class="waitchip">'+(g.cells-g.filled)+' seat-day'+
           ((g.cells-g.filled)>1?'s':'')+' short</span>':'')+
-        '<span class="score '+(e.feasible?band(e.score):'none')+'">'+e.score+'/100</span>'+
+        (e.missingPin
+          ? '<span class="score none" title="'+esc((e.reasons||[]).join('; '))+'">no score</span>'
+          : '<span class="score '+(e.feasible?band(e.score):'b')+'">'+e.score+'/100</span>')+
         (e.feasible?'':'<span class="tag red dot">breaks '+e.reasons.length+'</span>')+
         '<button class="chev open">'+ic('chev')+'</button></div></div>';
   if(!open) return h+'</div>';
@@ -8603,6 +8837,17 @@ function cardFoot(p,e,st,ps){
        '<span>'+esc(lock.why)+'</span></div>';
     return h+'</div>';
   }
+  if(p.isPlan){
+    h+='<span class="tag blue">Planned from approved route</span><span class="sp"></span>'+
+       '<button class="bt pri" data-srvcreate="'+p.planIdx+'">Create pool</button>';
+    if(!(g.full&&e.feasible)){
+      h+='<div class="footwhy'+(e.feasible?'':' bad')+'">'+ic(e.feasible?'info':'warn')+'<span>'+
+        (!e.feasible
+          ? (e.missingPin ? 'No score: ' : ('Scores '+e.score+'/100 and breaks '+e.reasons.length+' limit'+(e.reasons.length>1?'s':'')+': '))+(e.reasons[0]||'')
+          : 'Short on '+listWords(gapDays(g))+'. A weekday with an empty seat is an empty cab that day.')+'</span></div>';
+    }
+    return h+'</div>';
+  }
   h+='<button class="bt gh" data-addflow="'+p.id+'">'+ic('plus')+'Add rider</button>'+
      '<button class="bt" data-swapflow="'+p.id+'">'+ic('swap')+'Swap riders</button>'+
      '<button class="bt" data-reco="'+p.id+'">'+ic('bolt')+'What should I do with it</button>'+
@@ -8701,8 +8946,8 @@ function ridersTab2(p,e,st){
     var rowKey=p.id+'|'+c.id, isOpen=S.rowOpen===rowKey;
     h+='<tr class="'+(isOpen?'lit':'')+'"><td class="mono">'+(i+1)+'</td>'+
       '<td><span class="nm">'+esc(c.nm)+'</span><br><span class="id mono">'+c.id+'</span></td>'+
-      '<td>'+esc(r.stop)+'<br><span class="id mono">'+esc(r.t)+'</span></td>'+
-      '<td>'+dayDots(leg?leg.days:[])+'</td>'+
+      '<td>'+esc(r.stop||c.home)+'<br><span class="id mono">'+esc(r.t||p.at)+'</span></td>'+
+      '<td>'+dayDots((Array.isArray(r.days)&&r.days.length)?r.days:(leg?leg.days:[]))+'</td>'+
       '<td>'+chainCell(ch)+'</td>'+
       '<td class="actc">'+
         '<button class="bt sm'+(isOpen?' on':'')+(ch.cost>0?' warnb':'')+'" data-repl="'+rowKey+'">'+
@@ -9410,6 +9655,7 @@ function riderPaid(p,cusId){
   var r=payRowOf(p,cusId);
   return !!(r && (r.st==='verified' || r.st==='pending'));
 }
+var LOSTSEATS = LOSTSEATS || [];
 function finishSolo(p,cusId){
   var c=cus(cusId), cb=cabOfPool(p.id), row=payRowOf(p,cusId);
   if(cb && row){
@@ -9422,8 +9668,12 @@ function finishSolo(p,cusId){
     ' — the seat is empty and the cab is short until it is filled','rm');
   if(typeof liveOn === 'function' && liveOn() && typeof sheetGet === 'function'){
     sheetGet('takeOutRider', { cabId: cb ? cb.id : p.id, ref: cusId, by: whoAmI() })
-      .then(function(){ if(typeof pullSheet === 'function') pullSheet(true); })
-      .catch(function(){});
+      .then(function(r){
+        if(r && r.ok && r.refundRaised) say('<b>Rider taken out & Refund ' + esc(r.refundId || '') + ' raised as Pending.</b>');
+        else if(r && !r.ok) say('<b>Sheet did not remove rider:</b> ' + esc(r.error || 'Rejected'));
+        if(typeof pullSheet === 'function') pullSheet(true);
+      })
+      .catch(function(){ say('Could not reach the spreadsheet.'); paint(); });
   }
   return true;
 }
@@ -11702,8 +11952,10 @@ function poolPage(p){
       pgf(money(perDay(p.seater)),'per day each')+
     '</div>'+
     '<div class="pgscore">'+
-      '<b class="'+(e.feasible?band(e.score):'b')+'">'+e.score+'</b>'+
-      '<span>'+(e.feasible?'out of 100':'of 100 · over a limit')+'</span>'+
+      (e.missingPin
+        ? '<b>—</b><span>no score · missing pin</span>'
+        : '<b class="'+(e.feasible?band(e.score):'b')+'">'+e.score+'</b>'+
+          '<span>'+(e.feasible?'out of 100':'of 100 · over a limit')+'</span>')+
     '</div>'+
   '</div>';
 
@@ -12131,10 +12383,10 @@ function cusPage(c){
     '<span class="pgic big">'+esc(initials(c.nm))+'</span>'+
     '<div class="pgmid"><div class="pgttl"><h2>'+esc(c.nm)+'</h2>'+
       '<span class="chip slate">'+c.id+'</span>'+
-      c.tags.map(function(t){return '<span class="chip">'+esc(t)+'</span>';}).join('')+
+      (c.tags||[]).map(function(t){return '<span class="chip">'+esc(t)+'</span>';}).join('')+
       (op?'<span class="chip amber dot">'+op+' open note'+(op>1?'s':'')+'</span>':'')+'</div>'+
       '<div class="pgrt"><b>'+esc(c.home)+' → '+esc(c.office)+'</b> · '+esc(c.ph)+' · with us since '+
-      esc(c.since)+'</div></div>'+
+      esc(c.since||'—')+'</div></div>'+
     '<div class="pgfacts">'+
       pgf(done||'0','rides completed')+
       pgf(wks.length,'weeks with us')+
@@ -13778,6 +14030,11 @@ function sheetGet(fn, extra){
  */
 function fmtSheetTime(v){
   if(v === null || v === undefined) return '';
+  if(v instanceof Date && !isNaN(v.getTime())){
+    var dh = v.getHours(), dm = v.getMinutes();
+    var dap = dh < 12 ? 'AM' : 'PM', dhh = dh % 12 || 12;
+    return dhh + ':' + ('0' + dm).slice(-2) + ' ' + dap;
+  }
   var s = String(v).trim();
   if(!s) return '';
   if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s)){
@@ -13788,6 +14045,12 @@ function fmtSheetTime(v){
       var hh = h % 12; if(hh === 0) hh = 12;
       return hh + ':' + ('0' + m).slice(-2) + ' ' + ap;
     }
+  }
+  var ms = s.match(/^\d{4}-\d{2}-\d{2}\s+(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if(ms){
+    var h2 = parseInt(ms[1], 10), m2 = ms[2];
+    var ap2 = h2 < 12 ? 'AM' : 'PM', hh2 = h2 % 12 || 12;
+    return hh2 + ':' + m2 + ' ' + ap2;
   }
   return s;
 }
@@ -13839,14 +14102,19 @@ function syncLiveSheetData(){
   if(!liveOn()) return;
   var d = LIVE.data;
 
+  var prevSchedByCab = {};
+  SCHED.forEach(function(s){ if(s && s.cab) prevSchedByCab[String(s.cab).trim()] = s; });
+
   // Reset non-core operational arrays unconditionally so demo or stale data never bleeds into live state
   SCHED.length = 0;
   DRIVERS.length = 0;
   VEHS.length = 0;
+  PAIRS.length = 0;
   TRIPS.length = 0;
   REG.length = 0;
   FLEETNOTES.length = 0;
   REFUNDS.length = 0;
+  DEADCABS.length = 0;
 
   // 1. LEADS -> REGS, CUS & live REG demand summary
   if(d.leads && Array.isArray(d.leads)){
@@ -13854,7 +14122,7 @@ function syncLiveSheetData(){
     CUS.length = 0;
     var demandMap = {};
     d.leads.forEach(function(r){
-      var ref = r['Ref'] || r['Reference'] || r['Phone'] || r['WhatsApp'];
+      var ref = String(r['Ref'] || r['Reference'] || r['Phone'] || r['WhatsApp'] || '').trim();
       if(!ref) return;
       var stRaw = String(r['Status'] || '').toLowerCase();
       var isWait = stRaw === 'waitlist' || stRaw === 'wait' ||
@@ -13870,10 +14138,10 @@ function syncLiveSheetData(){
 
       var obj = {
         id: ref,
-        nm: r['Name'] || 'Guest',
-        ph: r['WhatsApp'] || '',
-        home: r['Home'] || '',
-        office: r['Office'] || '',
+        nm: String(r['Name'] || 'Guest').trim(),
+        ph: String(r['WhatsApp'] === undefined || r['WhatsApp'] === null ? '' : r['WhatsApp']).trim(),
+        home: String(r['Home'] || '').trim(),
+        office: String(r['Office'] || '').trim(),
         seater: r['Seater'] ? +r['Seater'] : 4,
         loginAt: loginFmt,
         loginDays: parseDaysLabel(r['Days']),
@@ -13885,11 +14153,11 @@ function syncLiveSheetData(){
         st: st,
         cus: ref,
         src: 'real',
-        ref: r['Referred by'] || r['Friend Ref'] || r['Referral ID'] || '',
+        ref: String(r['Referred by'] || r['Friend Ref'] || r['Referral ID'] || '').trim(),
         note: r['Company'] ? 'Company: ' + r['Company'] : '',
         mapPin: r['Home (Google Maps)'] || '',
-        ecName: r['Emergency name'] || '',
-        ecPhone: r['Emergency phone'] || ''
+        ecName: String(r['Emergency name'] || '').trim(),
+        ecPhone: String(r['Emergency phone'] === undefined || r['Emergency phone'] === null ? '' : r['Emergency phone']).trim()
       };
       REGS.push(obj);
 
@@ -13903,6 +14171,11 @@ function syncLiveSheetData(){
       else demandMap[rKey].reg++;
 
       if(!isWait && !isDeclined){
+        var hasIn = !!String(r['Login time'] || '').trim();
+        var hasOut = !!String(r['Logout time'] || '').trim();
+        var rRide = String(r['Ride'] || '').trim().toLowerCase();
+        var rTier = (hasIn !== hasOut) ? 'oneway' : (hasIn && hasOut) ? 'two-way'
+                  : (rRide === 'in' || rRide === 'out') ? 'oneway' : 'two-way';
         CUS.push({
           id: ref,
           nm: obj.nm,
@@ -13910,6 +14183,12 @@ function syncLiveSheetData(){
           home: obj.home,
           office: obj.office,
           venue: obj.office,
+          homePin: parsePinLL(r['Home pin']),
+          officePin: parsePinLL(r['Office pin']),
+          tier: rTier,
+          tags: [rTier],
+          since: obj.at,
+          created: r['Created'] || '',
           seater: obj.seater,
           ec: { nm: obj.ecName || 'Not given', rel: 'Emergency', ph: obj.ecPhone || '—' },
           legs: {
@@ -13922,31 +14201,53 @@ function syncLiveSheetData(){
     Object.keys(demandMap).forEach(function(k){ REG.push(demandMap[k]); });
   }
 
-  // 2. CABS & PAYMENTS -> CABS
+  // 2. CABS & PAYMENTS -> CABS (active) / DEADCABS (dismissed)
   if(d.cabs && Array.isArray(d.cabs)){
     CABS.length = 0;
     d.cabs.forEach(function(c){
+      var cId = String(c['CabID'] || c['Cab ID'] || '').trim();
+      var pId = String(c['PoolID'] || c['Pool ID'] || '').trim();
+      var cSt = String(c['Status'] || 'handed').trim().toLowerCase();
       var riders = [];
       try { riders = JSON.parse(c['RidersJSON'] || '[]'); } catch(e){}
       var payArr = riders.map(function(r){
-        var p = (d.payments || []).find(function(x){ return String(x['Ref']) === String(r.cus); });
-        var l = (d.leads || []).find(function(x){ return String(x['Ref']) === String(r.cus); });
+        var rCus = String(r.cus || '').trim();
+        var p = rCus ? (d.payments || []).find(function(x){ return String(x['Ref'] || '').trim() === rCus; }) : null;
+        var l = rCus ? (d.leads || []).find(function(x){ return String(x['Ref'] || '').trim() === rCus; }) : null;
         return {
-          cus: r.cus,
+          cus: rCus,
           seat: r.seat || '',
+          days: Array.isArray(r.days) ? r.days : (l ? parseDaysLabel(l['Days']) : []),
+          tier: r.tier || '',
+          ride: r.ride || '',
+          score: (r.score !== undefined && r.score !== null) ? r.score : null,
+          time: r.time || '',
           st: r.st || 'none',
-          utr: r.utr || (p ? p['UTR'] : ''),
+          utr: String(r.utr || (p ? p['UTR'] : '') || '').trim(),
           bank: p ? (p['Bank'] || 'Bank Transfer') : '',
-          holder: l ? (l['Name'] || r.cus) : r.cus,
+          holder: r.name || (l ? (l['Name'] || rCus) : rCus),
           at: p ? (p['Submitted'] || p['Timestamp'] || p['Created'] || '') : '',
           by: p ? (p['Verified by'] || p['VerifiedBy'] || '') : '',
           timerStart: r.timerStart || ''
         };
       });
 
+      if(cSt === 'dismissed'){
+        DEADCABS.push({
+          id: cId,
+          pool: pId,
+          at: c['HandedAt'] || '',
+          by: 'Admin',
+          route: c['Route'] || '',
+          price: +c['Price'] || 0,
+          pay: payArr
+        });
+        return;
+      }
+
       CABS.push({
-        id: c['CabID'] || c['Cab ID'],
-        pool: c['PoolID'] || c['Pool ID'] || '',
+        id: cId,
+        pool: pId,
         leg: c['Leg'] || 'login',
         seater: +c['Seater'] || 4,
         at: fmtSheetTime(c['Time']) || '',
@@ -13960,7 +14261,7 @@ function syncLiveSheetData(){
     });
   }
 
-  /* 2b. The owner's own Drivers and Vehicles tabs -> DRIVERS / VEHS.
+  /* 2b. The owner's own Drivers and Vehicles tabs -> DRIVERS / VEHS / PAIRS.
          These are the records the Allotment screen may choose from, and they are the
          same records saveAllotment validates against on the server. Nothing is
          invented: a missing or empty tab leaves the list empty and the screen says so. */
@@ -13974,6 +14275,31 @@ function syncLiveSheetData(){
   REFUNDS.length = 0;
   if(Array.isArray(d.refunds)) d.refunds.forEach(function(r){ REFUNDS.push(refundRow(r)); });
 
+  var vehByPlate = {};
+  if(Array.isArray(d.vehicles)){
+    d.vehicles.forEach(function(r){
+      var pl = String(r['VehiclePlate'] || '').trim();
+      if(!pl) return;
+      var act = r['Active'];
+      var isOn = (act === undefined || act === null || String(act).trim() === '')
+                 ? true : !/^(no|false|0|inactive|n)$/i.test(String(act).trim());
+      var seats = Number(r['Seats']);
+      var vObj = {
+        id: pl,                      /* the plate IS the key the backend validates on */
+        plate: pl,
+        model: String(r['CabType'] || '').trim(),
+        seats: isNaN(seats) ? 0 : seats,
+        year: '', fuel: '', col: '',
+        ok: isOn && seats > 0,
+        cond: isOn ? (seats > 0 ? 'Active' : 'No Seats value') : 'Not active',
+        trips: 0,
+        src: 'register'
+      };
+      VEHS.push(vObj);
+      vehByPlate[pl.replace(/\s/g, '').toUpperCase()] = vObj;
+    });
+  }
+
   if(Array.isArray(d.drivers)){
     d.drivers.forEach(function(r){
       var nm = String(r['DriverName'] || '').trim();
@@ -13981,10 +14307,11 @@ function syncLiveSheetData(){
       var act = r['Active'];
       var isOn = (act === undefined || act === null || String(act).trim() === '')
                  ? true : !/^(no|false|0|inactive|n)$/i.test(String(act).trim());
+      var ph = String(r['DriverPhone'] === undefined || r['DriverPhone'] === null ? '' : r['DriverPhone']).trim();
       DRIVERS.push({
         id: nm,                      /* the name IS the key the backend validates on */
         nm: nm,
-        ph: r['DriverPhone'] === undefined ? '' : String(r['DriverPhone']),
+        ph: ph,
         lic: '',
         zones: [],
         rating: '\u2014',
@@ -13995,65 +14322,51 @@ function syncLiveSheetData(){
         note: isOn ? 'From your Drivers tab' : 'Marked not active in your Drivers tab',
         src: 'register'
       });
-    });
-  }
-
-  if(Array.isArray(d.vehicles)){
-    d.vehicles.forEach(function(r){
-      var pl = String(r['VehiclePlate'] || '').trim();
-      if(!pl) return;
-      var act = r['Active'];
-      var isOn = (act === undefined || act === null || String(act).trim() === '')
-                 ? true : !/^(no|false|0|inactive|n)$/i.test(String(act).trim());
-      var seats = Number(r['Seats']);
-      VEHS.push({
-        id: pl,                      /* the plate IS the key the backend validates on */
-        plate: pl,
-        model: String(r['CabType'] || '').trim(),
-        seats: isNaN(seats) ? 0 : seats,
-        year: '', fuel: '', col: '',
-        ok: isOn && seats > 0,
-        cond: isOn ? (seats > 0 ? 'Active' : 'No Seats value') : 'Not active',
-        trips: 0,
-        src: 'register'
-      });
+      var ownRaw = String(r['OwnVehiclePlate'] || r['VehiclePlate'] || '').trim();
+      if(ownRaw){
+        var vMatch = vehByPlate[ownRaw.replace(/\s/g, '').toUpperCase()] || null;
+        PAIRS.push({
+          id: nm,
+          nm: nm,
+          ph: ph,
+          plate: vMatch ? vMatch.plate : ownRaw,
+          model: vMatch ? (vMatch.model || 'Own cab') : 'Own cab',
+          seats: vMatch ? vMatch.seats : 4,
+          zones: [],
+          rating: '\u2014',
+          trips: 0,
+          ok: isOn && (!vMatch || vMatch.ok),
+          since: '',
+          ver: {},
+          note: 'Driver with own cab (' + (vMatch ? vMatch.plate : ownRaw) + ')',
+          src: 'register'
+        });
+      }
     });
   }
 
   // 3. SCHEDULED CABS -> SCHED, DRIVERS, VEHS, TRIPS
   if(d.scheduledCabs && Array.isArray(d.scheduledCabs)){
-    d.scheduledCabs.forEach(function(s, idx){
-      var cabId = s['CabID'];
-      var drvName = s['DriverName'] || '';
-      var drvPhone = s['DriverPhone'] || '';
-      var plate = s['VehiclePlate'] || '';
-      var cabType = s['CabType'] || '';
+    d.scheduledCabs.forEach(function(s){
+      var cabId = String(s['CabID'] || '').trim();
+      var drvName = String(s['DriverName'] || '').trim();
+      var drvPhone = String(s['DriverPhone'] === undefined || s['DriverPhone'] === null ? '' : s['DriverPhone']).trim();
+      var plate = String(s['VehiclePlate'] || '').trim();
+      var cabType = String(s['CabType'] || '').trim();
       var otpM = s['OTPMorning'] || '';
       var otpE = s['OTPEvening'] || '';
       var start = s['StartDate'] || '';
       var end = s['EndDate'] || '';
       var matchedCab = CABS.find(function(c){ return c.id === cabId; });
 
-      SCHED.push({
-        cab: cabId,
-        drv: drvName ? 'DR_' + (idx + 1) : '',
-        drvName: drvName,
-        drvPhone: drvPhone,
-        veh: plate ? 'VEH_' + (idx + 1) : '',
-        plate: plate,
-        cabType: cabType,
-        pair: '',
-        start: start,
-        end: end,
-        otpDone: !!(otpM && otpE),
-        otpMorning: otpM,
-        otpEvening: otpE,
-        dateOk: !!(start && end),
-        passed: false
-      });
-
-      if(drvName && !DRIVERS.some(function(x){ return String(x.nm).toLowerCase() === String(drvName).toLowerCase(); })){
-        DRIVERS.push({
+      var plateKey = plate.replace(/\s/g,'').toUpperCase();
+      var matchedPair = drvName ? PAIRS.find(function(x){
+        return String(x.nm).trim().toLowerCase() === drvName.toLowerCase() &&
+               (!plateKey || String(x.plate).replace(/\s/g,'').toUpperCase() === plateKey);
+      }) : null;
+      var matchedDrv = drvName ? DRIVERS.find(function(x){ return String(x.nm).trim().toLowerCase() === drvName.toLowerCase(); }) : null;
+      if(drvName && !matchedDrv){
+        matchedDrv = {
           id: drvName,
           nm: drvName,
           ph: drvPhone,
@@ -14065,10 +14378,12 @@ function syncLiveSheetData(){
           since: start || '',
           ver: { aadhaar: 'Recorded', licence: 'Recorded', police: 'Recorded', address: 'Recorded' },
           note: 'Allotted to cab ' + cabId
-        });
+        };
+        DRIVERS.push(matchedDrv);
       }
-      if(plate && !VEHS.some(function(x){ return String(x.plate).replace(/\s/g,'').toUpperCase() === String(plate).replace(/\s/g,'').toUpperCase(); })){
-        VEHS.push({
+      var matchedVeh = plate ? VEHS.find(function(x){ return String(x.plate).replace(/\s/g,'').toUpperCase() === plateKey; }) : null;
+      if(plate && !matchedVeh){
+        matchedVeh = {
           id: plate,
           plate: plate,
           model: cabType || 'Cab',
@@ -14079,8 +14394,27 @@ function syncLiveSheetData(){
           ok: true,
           cond: 'Active',
           trips: 0
-        });
+        };
+        VEHS.push(matchedVeh);
       }
+
+      SCHED.push({
+        cab: cabId,
+        drv: matchedPair ? '' : (matchedDrv ? matchedDrv.id : drvName),
+        drvName: drvName,
+        drvPhone: drvPhone,
+        veh: matchedPair ? '' : (matchedVeh ? matchedVeh.id : plate),
+        plate: plate,
+        cabType: cabType,
+        pair: matchedPair ? matchedPair.id : '',
+        start: start,
+        end: end,
+        otpDone: !!(otpM && otpE),
+        otpMorning: otpM,
+        otpEvening: otpE,
+        dateOk: !!(start && end),
+        passed: false
+      });
 
       if(matchedCab){
         var rideEvs = (d.rideEvents || []).filter(function(ev){
@@ -14100,13 +14434,20 @@ function syncLiveSheetData(){
           otpMorning: otpM,
           otpEvening: otpE,
           route: matchedCab.route,
+          stops: (matchedCab.pay || []).filter(function(p){ return !p.vacant && p.cus !== 'vacant'; }).map(function(p){
+            var l = REGS.find(function(x){ return x.id === p.cus; });
+            return { kind: 'pick', who: p.cus, nm: l ? l.home : (matchedCab.area || ''), due: matchedCab.at || '', arr: '', left: '' };
+          }),
+          track: { url: '', where: 'Scheduled (' + (plate || 'TBD') + ')', at: '', ageMin: 0, kmh: 0, next: matchedCab.area || '', eta: matchedCab.at || '', done: 0, left: 0 },
           ev: rideEvs.map(function(ev){ return { at: ev['Timestamp'], w: ev['Name'] + ' (' + ev['Event'] + ')', s: 'rider link' }; }),
-          riders: (matchedCab.pay || []).map(function(p){
+          riders: (matchedCab.pay || []).filter(function(p){ return !p.vacant && p.cus !== 'vacant'; }).map(function(p){
             var l = REGS.find(function(x){ return x.id === p.cus; });
             return {
               cus: p.cus,
               nm: l ? l.nm : p.cus,
               seat: p.seat,
+              due: matchedCab.at || '',
+              dueOff: '',
               st: p.st,
               utr: p.utr
             };
@@ -14115,39 +14456,111 @@ function syncLiveSheetData(){
       }
     });
   }
+  // Preserve in-progress Allotment wizard selections across background refreshes until written to ScheduledCabs
+  Object.keys(prevSchedByCab).forEach(function(cid){
+    if(!SCHED.some(function(x){ return String(x.cab).trim() === cid; }) && CABS.some(function(c){ return c.id === cid; })){
+      SCHED.push(prevSchedByCab[cid]);
+    }
+  });
 
   // 4. POOLS -> POOLS
   if(d.pools && Array.isArray(d.pools)){
     POOLS.length = 0;
+    var routeById = {};
+    if(Array.isArray(d.routes)) d.routes.forEach(function(rt){ routeById[String(rt['RouteID']||'')] = rt; });
+    var stopsByRoute = {};
+    if(Array.isArray(d.routeStops)) d.routeStops.forEach(function(st){
+      var rid = String(st['RouteID']||'');
+      if(!stopsByRoute[rid]) stopsByRoute[rid] = [];
+      stopsByRoute[rid].push(st);
+    });
+
     d.pools.forEach(function(p){
       var parsed = {};
       try { parsed = JSON.parse(p['Riders'] || '{}'); } catch(e){}
-      var riders = Array.isArray(parsed) ? parsed : (parsed.members || []);
+      var rawMembers = Array.isArray(parsed) ? parsed : (parsed.members || []);
+      var serverEval = p._serverEval || null;
+      if(!serverEval && p['ScoreJSON']){
+        try { serverEval = JSON.parse(p['ScoreJSON']); } catch(e){}
+      }
+      var evalByRef = {};
+      if(serverEval && Array.isArray(serverEval.members)){
+        serverEval.members.forEach(function(em){ if(em && em.ref) evalByRef[String(em.ref)] = em; });
+      }
+      var riders = rawMembers.map(function(m){
+        var ref = String(m.ref || m.cus || '');
+        var em = evalByRef[ref] || {};
+        var c = cus(ref);
+        return {
+          cus: ref,
+          seat: m.seat || em.seat || 1,
+          days: Array.isArray(m.days) ? m.days : (Array.isArray(em.days) ? em.days : undefined),
+          stop: c ? c.home : '',
+          t: m.time || em.time || fmtSheetTime(p['Login time']) || '',
+          score: (typeof m.score==='number') ? m.score : em.score,
+          parts: m.parts || em.parts,
+          tier: m.tier || em.tier,
+          why: m.why || em.why
+        };
+      });
+      var rid = String(p['Route'] || parsed.routeId || '');
+      var rtObj = routeById[rid];
+      var rtArea = rtObj ? String(rtObj['PickupZones']||'').split('|').filter(Boolean).join(' / ') : (rid || 'Corridor');
+      var rtStops = stopsByRoute[rid] || [];
+      var rtVenue = rtStops.map(function(s){ return s['Zone']; }).filter(Boolean).join(' / ');
+      var pLeg = p['Leg'] || parsed.leg || 'login';
+      var pId = p['Pool ID'];
+      var pState = String(p['Status'] || 'open').toLowerCase();
+
       POOLS.push({
-        id: p['Pool ID'],
-        leg: p['Leg'] || parsed.leg || 'login',
+        id: pId,
+        routeId: rid,
+        leg: pLeg,
         seater: +p['Seater'] || 4,
-        at: fmtSheetTime(p['Login time']) || '',
-        area: p['Route'] || 'Corridor',
-        venue: '',
-        dest: '',
+        at: fmtSheetTime(p['Login time']) || parsed.time || '',
+        area: rtArea,
+        venue: rtVenue,
+        dest: rtVenue,
         price: 0,
         made: p['Created'] || p['CreatedAt'] || '',
         state: p['Status'] || 'open',
-        riders: riders
+        riders: riders,
+        serverEval: serverEval
       });
+
+      if(pState !== 'closed' && pState !== 'dismissed' && pState !== 'inactive'){
+        riders.forEach(function(r){
+          var c = cus(r.cus);
+          if(c && c.legs && c.legs[pLeg] && !c.legs[pLeg].pool) c.legs[pLeg].pool = pId;
+        });
+      }
     });
+  }
+
+  if(d.poolPlan && d.poolPlan.ok){
+    S.srv = { plan: d.poolPlan };
+  }
+  if(typeof syncPlanGroupsIntoPools === 'function'){
+    syncPlanGroupsIntoPools();
   }
 
   // 5. ZONES & PRICING -> ZONES & PRICE
   if(d.zones && Array.isArray(d.zones)){
     ZONES.length = 0;
     d.zones.forEach(function(z){
+      var zLatRaw = z['Lat']!==undefined ? z['Lat'] : (z['lat']!==undefined ? z['lat'] : (z['Latitude']!==undefined ? z['Latitude'] : z['latitude']));
+      var zLngRaw = z['Lng']!==undefined ? z['Lng'] : (z['lng']!==undefined ? z['lng'] : (z['Lon']!==undefined ? z['Lon'] : (z['Longitude']!==undefined ? z['Longitude'] : z['longitude'])));
+      var zKmRaw  = z['RadiusKm']!==undefined ? z['RadiusKm'] : (z['Radius km']!==undefined ? z['Radius km'] : (z['Radius']!==undefined ? z['Radius'] : z['km']));
+      var zLat = (zLatRaw!==undefined && zLatRaw!==null && String(zLatRaw).trim()!=='' && !isNaN(Number(zLatRaw))) ? Number(zLatRaw) : null;
+      var zLng = (zLngRaw!==undefined && zLngRaw!==null && String(zLngRaw).trim()!=='' && !isNaN(Number(zLngRaw))) ? Number(zLngRaw) : null;
+      var zKm  = (zKmRaw!==undefined && zKmRaw!==null && String(zKmRaw).trim()!=='' && !isNaN(Number(zKmRaw)) && Number(zKmRaw)>0) ? Number(zKmRaw) : null;
       ZONES.push({
         nm: z['Zone'],
         ty: z['Type'] === 'Pickup' ? 'Home' : 'Office',
         dir: z['Type'] === 'Pickup' ? 'Home' : 'Office',
-        km: 2.5,
+        lat: zLat,
+        lng: zLng,
+        km: zKm,
         active: z['Active'] === 'Yes'
       });
     });
@@ -14305,7 +14718,7 @@ function connStat(label, num, sub){
 /* ===== SPEC B TASK 2: deployment diagnostic ====================================
    The panel states plainly which keys the endpoint returned and which it did not,
    instead of showing an empty screen with no reason. */
-var ADMIN_EXPECTS_VERSION = '2026-12-08.1';
+var ADMIN_EXPECTS_VERSION = '2026-12-10.1';
 var ADMIN_REQUIRED_KEYS = ['leads','pools','cabs','scheduledCabs','zones','pricing',
   'payments','routes','routeStops','rideEvents','drivers','vehicles','fleetNotes',
   'refunds','settings'];
@@ -14488,11 +14901,18 @@ function SCRconn(){
   }
 
   var hasPhase1Tabs = !!(liveOn() && Array.isArray(LIVE.data.scheduledCabs) && Array.isArray(LIVE.data.routes));
+  var ts = (liveOn() && LIVE.data.triggerStatus) ? LIVE.data.triggerStatus : null;
+  var trigOk = !!(ts && ts.installed);
+  var trigText = !liveOn() ? 'Connect to check the hourly checkExpiredTimers trigger.'
+    : !ts ? 'Trigger status not reported by this backend version — redeploy Apps Script.'
+    : ts.installed ? ('Installed (hourly).' + (LIVE.data.timerLastRun ? ' Last run: ' + esc(LIVE.data.timerLastRun) : ''))
+    : (ts.note || 'Missing or duplicate trigger — run setup() once from Apps Script.');
   h += '<div class="sechd">Connected Backend Status</div>'+
     '<p class="psub" style="margin:-4px 0 10px">Screens only display verified spreadsheet records returned by your Google Apps Script endpoint.</p>'+
     '<div class="scroll"><table class="t"><thead><tr><th>Screen</th><th>State</th>'+
     '<th>What that means</th></tr></thead><tbody>'+
       connRow('Today Dashboard', liveOn(), 'Live metrics, pending payments and operational worklist.')+
+      connRow('Hourly Expiry Trigger', trigOk, trigText)+
       connRow('Registrations', liveOn(), 'Reads and updates Leads. Every person who registered.')+
       connRow('Pooling', hasPhase1Tabs, hasPhase1Tabs ? 'Live candidate pool planning and route matching.' : 'Awaiting Phase 1 backend deployment (Routes/Pooling endpoints).')+
       connRow('New Cabs', liveOn(), 'Live cabs, seat timers and UTR verification (no Refunds workflow).')+
@@ -14835,7 +15255,7 @@ function stepTag(n){
  *  Event Listeners
  * ------------------------------------------------------------------ */
 document.addEventListener('click', function(ev){
-  var t = ev.target.closest('[data-connect],[data-disconnect],[data-pull],[data-payok],[data-payno],[data-regsub],[data-usrsub],[data-regwait],[data-regpool],[data-setdate]');
+  var t = ev.target.closest('[data-connect],[data-disconnect],[data-pull],[data-payok],[data-payno],[data-regsub],[data-usrsub]');
   if(!t) return;
   var d = t.dataset;
 
@@ -14965,6 +15385,66 @@ pullSheet(false);
 /* ------------------------------------------------------------------ *
  *  Server pooling plan: poolPlan and createPool, live from the backend
  * ------------------------------------------------------------------ */
+function syncPlanGroupsIntoPools(){
+  for(var i = POOLS.length - 1; i >= 0; i--){
+    if(POOLS[i].isPlan) POOLS.splice(i, 1);
+  }
+  var plan = (typeof S !== 'undefined' && S.srv && S.srv.plan) ? S.srv.plan : null;
+  if(!plan || !Array.isArray(plan.groups)) return;
+  plan.groups.forEach(function(g, idx){
+    if(!g) return;
+    var pId = 'PLAN-' + (idx + 1);
+    var pLeg = g.leg || 'login';
+    var riders = (g.members || []).map(function(m){
+      var c = cus(m.ref);
+      return {
+        cus: m.ref,
+        seat: m.seat || 1,
+        days: m.days,
+        stop: c ? c.home : '',
+        t: m.time || g.time || '',
+        score: m.score,
+        parts: m.parts,
+        tier: m.tier,
+        why: m.why
+      };
+    });
+    POOLS.push({
+      id: pId,
+      isPlan: true,
+      planIdx: idx,
+      routeId: g.routeId,
+      leg: pLeg,
+      seater: Number(g.seater) || 4,
+      at: g.time || '',
+      area: g.area || g.routeId || 'Corridor',
+      venue: g.venue || '',
+      dest: g.venue || '',
+      price: 0,
+      made: 'Planned',
+      state: 'open',
+      riders: riders,
+      serverEval: {
+        score: g.score,
+        parts: g.parts,
+        criteria: g.criteria,
+        weights: g.weights,
+        feasible: g.feasible,
+        missingPin: g.missingPin,
+        reasons: g.reasons || [],
+        grid: g.grid,
+        km: g.km,
+        min: g.min,
+        homeSpread: g.homeSpread,
+        officeSpread: g.officeSpread,
+        extra: g.extra,
+        extraWho: g.extraWho,
+        members: g.members || []
+      }
+    });
+  });
+}
+
 function srvPlanCard(){
   if(typeof liveOn!=='function' || !liveOn()) return '';
   var s=S.srv||{}, h='<div class="why info" style="margin:0 0 12px"><div style="flex:1;min-width:0"><b>Server pooling plan</b> ';
@@ -14974,8 +15454,10 @@ function srvPlanCard(){
     var g=s.plan.groups||[], ex=s.plan.excluded||[];
     h+='<span>'+g.length+' group'+(g.length===1?'':'s')+' can share a cab on an approved route'+(ex.length?' · '+ex.length+' rider'+(ex.length===1?'':'s')+' left out':'')+'.</span>';
     g.forEach(function(x,i){
+      var scHtml = x.missingPin ? '<span class="score none">no score</span>'
+                 : (typeof x.score==='number' ? '<span class="score '+(x.feasible===false?'b':band(x.score))+'">'+x.score+'/100</span>' : '');
       h+='<div style="display:flex;gap:10px;align-items:center;margin-top:7px;flex-wrap:wrap"><span>'+esc(x.routeId)+' · '+esc(x.leg)+' · '+esc(x.time)+' · '+esc(x.seater)+' seater · '+(x.members||[]).length+' rider'+((x.members||[]).length===1?'':'s')+(x.full?' · <b>full</b>':' · partial')+'</span>'+
-        '<button class="bt sm" data-srvcreate="'+i+'">Create pool</button></div>';
+        scHtml+'<button class="bt sm" data-srvcreate="'+i+'">Create pool</button></div>';
     });
     if(ex.length){
       var why={}; ex.forEach(function(e){ why[e.reason]=(why[e.reason]||0)+1; });
@@ -14989,7 +15471,7 @@ document.addEventListener('click',function(ev){
   if(!b || typeof liveOn!=='function' || !liveOn()) return;
   if(b.hasAttribute('data-srvplan')){
     S.srv={busy:true}; paint();
-    sheetGet('poolPlan',{}).then(function(j){ S.srv=(j&&j.ok)?{plan:j}:{err:(j&&j.error)||'No answer from the backend'}; paint(); })
+    sheetGet('poolPlan',{}).then(function(j){ S.srv=(j&&j.ok)?{plan:j}:{err:(j&&j.error)||'No answer from the backend'}; syncPlanGroupsIntoPools(); paint(); })
       .catch(function(e){ S.srv={err:'Could not reach the backend: '+(e&&e.message||e)}; paint(); });
     return;
   }
@@ -15001,7 +15483,7 @@ document.addEventListener('click',function(ev){
       if(r&&r.ok){ say('<b>Pool '+esc(r.poolId||'')+' created</b> with '+((r.members||[]).length)+' riders.'); if(typeof pullSheet==='function') pullSheet(true); }
       else say('<b>Could not create the pool.</b> '+esc((r&&r.error)||''));
       return sheetGet('poolPlan',{});
-    }).then(function(j){ S.srv=(j&&j.ok)?{plan:j}:{err:(j&&j.error)||'No answer from the backend'}; paint(); })
+    }).then(function(j){ S.srv=(j&&j.ok)?{plan:j}:{err:(j&&j.error)||'No answer from the backend'}; syncPlanGroupsIntoPools(); paint(); })
     .catch(function(e){ S.srv={err:'Could not reach the backend: '+(e&&e.message||e)}; paint(); });
 });
 </script>
